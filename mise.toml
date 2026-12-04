@@ -1,5 +1,5 @@
 [tools]
-rust = "1.99.1"
+rust = { version = "1.99.1", components = "rustfmt,clippy" }
 resvg = "0.50.0"
 
 [tools."github:dukasn/everyinit"]
