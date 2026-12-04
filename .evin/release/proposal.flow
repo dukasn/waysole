@@ -56,7 +56,7 @@ tasks:
           message: |-
             chore(release): ${release:bump.version}
 
-            Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+            Evin-Release-Kind: package
           push:
             branch: "${env.RELEASE_BRANCH}"
             force: true
