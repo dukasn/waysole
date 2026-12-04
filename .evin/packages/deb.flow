@@ -1,0 +1,36 @@
+#!evin/v1
+namespace:
+  name: deb
+  description: "Build a Debian package"
+
+tasks:
+  build:
+    stage: Package
+    description: "Package Waysole as a Debian .deb"
+    needs: [package-binary-build, release:state, packages:assets]
+    steps:
+      - uses: evin/package-deb@v1
+        with:
+          output_dir: dist/packages
+          architecture: x86_64
+          release: "${release:state.release}"
+          package:
+            name: waysole
+            summary: "Wayland-native terminal workspace"
+            maintainer: "Eduardo Marques Santos"
+            payload:
+              - source: target/release/waysole
+                strip_prefix: target/release
+                destination: /usr/bin
+                mode: 493
+              - source: data/io.github.waysole.Waysole.desktop
+                strip_prefix: data
+                destination: /usr/share/applications
+              - source: "dist/package-assets/icons/*/apps/io.github.waysole.Waysole.*"
+                strip_prefix: dist/package-assets/icons
+                destination: /usr/share/icons/hicolor
+              - source: dist/package-assets/doc/LICENSE
+                strip_prefix: dist/package-assets/doc
+                destination: /usr/share/doc/waysole
+          depends: [libgtk-4-1, libadwaita-1-0]
+          description: "A Wayland-native terminal workspace built with GTK4 and libadwaita."

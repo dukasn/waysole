@@ -1,0 +1,24 @@
+#!evin/v1
+namespace:
+  name: packages
+  description: "Build native Linux packages"
+
+include:
+  - packages/deb.flow
+  - packages/rpm.flow
+  - packages/arch.flow
+  - packages/apk.flow
+
+tasks:
+  assets:
+    stage: Prepare
+    description: "Prepare icons and license for native packages"
+    needs: [icons:build]
+    steps:
+      - run: mkdir -p dist/package-assets/doc
+      - run: cp LICENSE dist/package-assets/doc/LICENSE
+
+  all:
+    stage: Package
+    description: "Build DEB, RPM, Arch, and Alpine packages"
+    needs: [package-build]

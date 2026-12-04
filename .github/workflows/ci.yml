@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    name: RustSec dependency audit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Audit Cargo.lock against RustSec advisories
+        uses: actions-rust-lang/audit@72c09e02f132669d52284a3323acdb503cfc1a24 # v1
+        with:
+          createIssues: false
+
+  verify:
+    name: Verify and package
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            desktop-file-utils \
+            libadwaita-1-dev \
+            libglib2.0-dev-bin \
+            libgtk-4-dev \
+            pkg-config
+
+      - name: Install project tools
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5
+        with:
+          version: 2026.10.14
+          cache: false
+
+      - name: Validate workflow configuration
+        run: mise exec -- evin check
+
+      - name: Validate desktop entry
+        run: desktop-file-validate data/io.github.waysole.Waysole.desktop
+
+      - name: Run checks, tests, and package smoke builds
+        run: mise exec -- evin run packages:all --verbose
+
+      - name: Check Cargo.lock is up to date
+        run: git diff --exit-code -- Cargo.lock

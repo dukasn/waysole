@@ -1,0 +1,79 @@
+#!evin/v1
+workspace:
+  name: waysole
+  version: "0.1.0"
+  policy: .evin/policy.json
+  hook_runner:
+    command: mise
+    args: [exec, --, evin]
+  include:
+    - .evin/release.flow
+    - .evin/icons.flow
+    - .evin/packages.flow
+
+stages:
+  - Check
+  - Test
+  - Build
+  - Prepare
+  - Package
+  - Release
+
+tasks:
+  dev:
+    stage: Test
+    description: "Run the development environment"
+    run: mise exec -- cargo run
+  fmt:
+    stage: Check
+    description: "Check Rust formatting"
+    on:
+      hooks: [pre-commit]
+    run: mise exec -- cargo fmt --check
+
+  check:
+    stage: Check
+    description: "Check the project compiles"
+    needs: [fmt]
+    run: mise exec -- cargo check
+
+  clippy:
+    stage: Check
+    description: "Lint all Rust targets"
+    needs: [fmt]
+    run: mise exec -- cargo clippy --all-targets -- -D warnings
+
+  test:
+    stage: Test
+    description: "Run the Rust test suite"
+    on:
+      hooks: [pre-push]
+    needs: [check]
+    run: mise exec -- cargo test
+
+  context-menu-test:
+    stage: Test
+    description: "Run the graphical context-menu interaction test"
+    needs: [test]
+    run: mise exec -- cargo test context_menu_activates_actions_and_submenus -- --ignored
+
+  build:
+    stage: Build
+    description: "Build the application after checks and tests"
+    needs: [test]
+    run: mise exec -- cargo build
+
+  package-binary-build:
+    stage: Build
+    description: "Build the optimized application binary used by native packages"
+    needs: [test]
+    run: mise exec -- cargo build --release
+
+  package-build:
+    stage: Package
+    description: "Build all native Linux package formats"
+    needs:
+      - packages:deb:build
+      - packages:rpm:build
+      - packages:arch:build
+      - packages:apk:build

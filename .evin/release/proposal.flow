@@ -1,0 +1,74 @@
+#!evin/v1
+# Adapted from Everyinit v0.3.5 release/proposal.flow, GPL-3.0-or-later.
+# https://github.com/dukasn/everyinit/blob/v0.3.5/.evin/release/proposal.flow
+namespace:
+  name: release
+  description: "Prepare and submit the release proposal"
+
+tasks:
+  bump:
+    stage: Release
+    description: "Calculate the version and stage release metadata"
+    steps:
+      - uses: evin/version-bumper@v1
+        with:
+          initial_version: "0.1.0"
+          files:
+            - Cargo.toml
+            - path: .evin/workspace.flow
+              match: 'version:\s*"${previous_version}"'
+              write: 'version: "${version}"'
+            - path: .evin/release.flow
+              match: 'fixed_version:\s*"${previous_version}"'
+              write: 'fixed_version: "${version}"'
+          git:
+            commit: true
+            tag: true
+            defer: true
+      - run: mise exec -- cargo update --workspace
+
+  changelog:
+    stage: Release
+    description: "Generate the release changelog and review notes"
+    needs: [release:bump]
+    steps:
+      - run: mkdir -p target
+      - run: rm -f target/release-notes.md
+      - run: touch target/release-notes.md
+      - uses: evin/changelog@v1
+        with:
+          path: CHANGELOG.md
+          version: "${release:bump.version}"
+          notes_path: target/release-notes.md
+
+  propose:
+    stage: Release
+    description: "Commit and reconcile the GitHub release proposal"
+    env: [GH_TOKEN, RELEASE_BRANCH]
+    needs: [release:bump, release:changelog]
+    steps:
+      - run: bash scripts/release/check-notes.sh
+      - run: git add Cargo.toml Cargo.lock .evin/workspace.flow .evin/release.flow .evin/release-lock.json CHANGELOG.md
+      - uses: evin/git-release@v1
+        with:
+          stage: existing
+          enabled: "${release:bump.changed}"
+          message: |-
+            chore(release): ${release:bump.version}
+
+            Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>
+          push:
+            branch: "${env.RELEASE_BRANCH}"
+            force: true
+      - uses: evin/review-request@v1
+        with:
+          branch: "${env.RELEASE_BRANCH}"
+          base: main
+          wanted: "${release:bump.changed}"
+          title: "chore(release): ${release:bump.tag}"
+          body_path: target/release-notes.md
+          commands:
+            find: gh pr list --head "$EVIN_REVIEW_BRANCH" --base "$EVIN_REVIEW_BASE" --state open --json number --jq '.[0].number // empty'
+            create: gh pr create --head "$EVIN_REVIEW_BRANCH" --base "$EVIN_REVIEW_BASE" --title "$EVIN_REVIEW_TITLE" --body-file "$EVIN_REVIEW_BODY_FILE"
+            update: gh pr edit "$EVIN_REVIEW_ID" --title "$EVIN_REVIEW_TITLE" --body-file "$EVIN_REVIEW_BODY_FILE"
+            close: gh pr close "$EVIN_REVIEW_ID" --comment "Nothing left to release."

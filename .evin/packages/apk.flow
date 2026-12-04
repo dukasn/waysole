@@ -1,0 +1,36 @@
+#!evin/v1
+namespace:
+  name: apk
+  description: "Build an Alpine Linux package"
+
+tasks:
+  build:
+    stage: Package
+    description: "Package Waysole as an Alpine .apk"
+    needs: [package-binary-build, release:state, packages:assets]
+    steps:
+      - uses: evin/package-apk@v1
+        with:
+          output_dir: dist/packages
+          architecture: x86_64
+          release: "${release:state.release}"
+          license: GPL-3.0-or-later
+          package:
+            name: waysole
+            summary: "Wayland-native terminal workspace"
+            maintainer: "Eduardo Marques Santos"
+            payload:
+              - source: target/release/waysole
+                strip_prefix: target/release
+                destination: /usr/bin
+                mode: 493
+              - source: data/io.github.waysole.Waysole.desktop
+                strip_prefix: data
+                destination: /usr/share/applications
+              - source: "dist/package-assets/icons/*/apps/io.github.waysole.Waysole.*"
+                strip_prefix: dist/package-assets/icons
+                destination: /usr/share/icons/hicolor
+              - source: dist/package-assets/doc/LICENSE
+                strip_prefix: dist/package-assets/doc
+                destination: /usr/share/doc/waysole
+          depends: [gtk4.0, libadwaita]

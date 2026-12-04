@@ -1,0 +1,98 @@
+{
+  "$schema": "https://dl.everyinit.dev/schema/v1/policy",
+  "name": "Waysole repository policy",
+  "description": "Repository development and native package release policy.",
+  "commits": {
+    "message_format": [
+      "{type}({scope}?){breaking?}: {description}",
+      "{type}: {description}"
+    ],
+    "fields": {
+      "type": {
+        "allowed_values": ["feat", "fix", "docs", "style", "refactor", "perf", "test", "build", "ci", "chore", "revert"],
+        "must_be": "lowercase-with-hyphens"
+      },
+      "description": {
+        "max_length": 72
+      }
+    },
+    "policies": {
+      "require_body": false,
+      "require_ticket_reference": false
+    }
+  },
+  "branches": {
+    "name_format": ["{type}/{ticket}-{description}", "{type}/{description}"],
+    "fields": {
+      "type": {
+        "allowed_values": ["feat", "fix", "chore", "docs", "refactor", "release"],
+        "must_be": "lowercase-with-hyphens"
+      },
+      "description": {
+        "must_be": "lowercase-with-hyphens"
+      }
+    },
+    "policies": {
+      "block_push_to_main": false
+    }
+  },
+  "tags": {
+    "name_format": "v{version}",
+    "policies": {
+      "require_annotated": true,
+      "block_deletion": true
+    }
+  },
+  "pull_requests": {
+    "title_format": "{type}({scope}?): {description}",
+    "policies": {
+      "require_assignee": false,
+      "require_linked_issue": false,
+      "block_wip_prefixes": ["WIP:", "draft:", "wip:"]
+    }
+  },
+  "releases": {
+    "versioning": {
+      "strategy": "cargo"
+    },
+    "change_types": {
+      "feat": { "bump": "minor", "changelog_section": "Features" },
+      "fix": { "bump": "patch", "changelog_section": "Bug Fixes" },
+      "perf": { "bump": "patch", "changelog_section": "Performance" },
+      "refactor": { "bump": "patch", "changelog_section": "Refactoring" },
+      "docs": { "bump": "patch", "changelog_section": "Documentation" },
+      "test": { "bump": "patch", "changelog_section": "Tests" },
+      "chore": { "bump": "patch", "changelog_section": "Maintenance" },
+      "style": { "bump": "patch", "changelog_section": "Style" },
+      "revert": { "bump": "patch", "changelog_section": "Reverts" },
+      "build": { "bump": "patch", "changelog_section": "Build" },
+      "ci": { "bump": "patch", "changelog_section": "CI" }
+    },
+    "commit_message": "chore(release): {version}",
+    "packages": {
+      "waysole": {
+        "watch": [
+          "Cargo.toml",
+          "Cargo.lock",
+          "LICENSE",
+          "mise.toml",
+          "artwork/**",
+          "data/**",
+          "src/**",
+          ".evin/icons.flow",
+          ".evin/packages.flow",
+          ".evin/packages/**",
+          ".evin/policy.json",
+          ".evin/release.flow",
+          ".evin/release/**",
+          "scripts/release/**",
+          ".evin/workspace.flow"
+        ],
+        "targets": ["deb", "rpm", "arch", "apk"],
+        "revision": {
+          "scope": "target"
+        }
+      }
+    }
+  }
+}

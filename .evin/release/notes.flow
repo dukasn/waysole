@@ -1,0 +1,18 @@
+#!evin/v1
+namespace:
+  name: release
+  description: "Export release notes from the merged changelog"
+
+tasks:
+  notes:
+    stage: Release
+    description: "Export the merged release notes"
+    env: [RELEASE_TAG]
+    steps:
+      - run: mkdir -p target
+      - run: rm -f target/release-notes.md
+      - uses: evin/changelog@v1
+        with:
+          path: CHANGELOG.md
+          section: "${env.RELEASE_TAG}"
+          notes_path: target/release-notes.md

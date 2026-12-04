@@ -1,0 +1,19 @@
+#!evin/v1
+namespace:
+  name: release
+  description: "Release proposal and package metadata"
+
+include:
+  - release/proposal.flow
+  - release/notes.flow
+
+tasks:
+  state:
+    stage: Package
+    description: "Resolve package version and revision without changing Git state"
+    steps:
+      - uses: evin/version-bumper@v1
+        with:
+          read_only: true
+          fixed_version: "0.1.0"
+          files: []

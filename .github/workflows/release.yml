@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  identify:
+    name: Identify successful main push
+    if: >-
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      merged: ${{ steps.identify.outputs.merged }}
+    steps:
+      - name: Identify an exactly merged release proposal
+        id: identify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_COMMIT: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_BRANCH: automation/release
+        run: |
+          # Adapted from Everyinit v0.3.5 identify-proposal.esh, Copyright
+          # (C) 2026 Eduardo Marques Santos, GPL-3.0-or-later:
+          # https://github.com/dukasn/everyinit/blob/v0.3.5/scripts/release/github/identify-proposal.esh
+          set -euo pipefail
+          count="$(gh api --paginate "repos/$GITHUB_REPOSITORY/commits/$RELEASE_COMMIT/pulls?per_page=100" --jq '.[]' |
+            jq -s '[.[] | select(.base.ref == "main" and .head.ref == env.RELEASE_BRANCH and .head.repo.full_name == env.GITHUB_REPOSITORY and .merged_at != null and .merge_commit_sha == env.RELEASE_COMMIT)] | length')"
+          if [ "$count" -gt 1 ]; then
+            echo 'Ambiguous release proposal' >&2
+            exit 1
+          fi
+          echo "merged=$count" >> "$GITHUB_OUTPUT"
+
+  propose:
+    name: Reconcile release proposal
+    needs: identify
+    if: needs.identify.outputs.merged == '0'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    concurrency:
+      group: release-proposal
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Require release bot token
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+        run: test -n "$GH_TOKEN" || { echo 'RELEASE_PAT is required' >&2; exit 1; }
+      - name: Check out tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install project tools
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5
+        with:
+          version: 2026.10.14
+          cache: false
+      - name: Reconcile proposal
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          RELEASE_COMMIT: ${{ github.event.workflow_run.head_sha }}
+          RELEASE_BRANCH: automation/release
+        run: bash scripts/release/propose.sh
+
+  publish:
+    name: Publish merged release
+    needs: identify
+    if: needs.identify.outputs.merged == '1'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    concurrency:
+      group: release-publish-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    steps:
+      - name: Require release bot token
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+        run: test -n "$GH_TOKEN" || { echo 'RELEASE_PAT is required' >&2; exit 1; }
+      - name: Check out tested merge commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential desktop-file-utils libadwaita-1-dev libgtk-4-dev pkg-config
+      - name: Install project tools
+        uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5
+        with:
+          version: 2026.10.14
+          cache: false
+      - name: Verify release metadata
+        run: python3 scripts/release/metadata.py >> "$GITHUB_ENV"
+      - name: Extract release notes and build packages
+        run: |
+          mise exec -- evin run release:notes --verbose
+          test -s target/release-notes.md
+          mise exec -- evin run packages:all --verbose
+          git diff --exit-code -- Cargo.lock
+      - name: Publish tag and release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          RELEASE_COMMIT: ${{ github.event.workflow_run.head_sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash scripts/release/publish.sh

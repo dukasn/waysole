@@ -1,0 +1,39 @@
+#!evin/v1
+namespace:
+  name: rpm
+  description: "Build an RPM package"
+
+tasks:
+  build:
+    stage: Package
+    description: "Package Waysole as an RPM"
+    needs: [package-binary-build, release:state, packages:assets]
+    steps:
+      - uses: evin/package-rpm@v1
+        with:
+          output_dir: dist/packages
+          architecture: x86_64
+          release: "${release:state.release}"
+          license: GPL-3.0-or-later
+          description: "A Wayland-native terminal workspace built with GTK4 and libadwaita."
+          package:
+            name: waysole
+            summary: "Wayland-native terminal workspace"
+            maintainer: "Eduardo Marques Santos"
+            payload:
+              - source: target/release/waysole
+                strip_prefix: target/release
+                destination: /usr/bin
+                mode: 493
+              - source: data/io.github.waysole.Waysole.desktop
+                strip_prefix: data
+                destination: /usr/share/applications
+              - source: "dist/package-assets/icons/*/apps/io.github.waysole.Waysole.*"
+                strip_prefix: dist/package-assets/icons
+                destination: /usr/share/icons/hicolor
+              - source: dist/package-assets/doc/LICENSE
+                strip_prefix: dist/package-assets/doc
+                destination: /usr/share/doc/waysole
+          requires:
+            - name: gtk4
+            - name: libadwaita

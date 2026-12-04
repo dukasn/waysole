@@ -1,0 +1,18 @@
+#!evin/v1
+namespace:
+  name: icons
+  description: "Generate installable application icons"
+
+tasks:
+  build:
+    stage: Prepare
+    description: "Render Waysole icons from the SVG artwork"
+    steps:
+      - run: mkdir -p dist/package-assets/icons/16x16/apps dist/package-assets/icons/32x32/apps dist/package-assets/icons/48x48/apps dist/package-assets/icons/128x128/apps dist/package-assets/icons/256x256/apps dist/package-assets/icons/512x512/apps dist/package-assets/icons/scalable/apps
+      - run: mise exec -- resvg --skip-system-fonts -w 16 -h 16 artwork/waysole-osc11.svg dist/package-assets/icons/16x16/apps/io.github.waysole.Waysole.png
+      - run: mise exec -- resvg --skip-system-fonts -w 32 -h 32 artwork/waysole-osc11.svg dist/package-assets/icons/32x32/apps/io.github.waysole.Waysole.png
+      - run: mise exec -- resvg --skip-system-fonts -w 48 -h 48 artwork/waysole-osc11.svg dist/package-assets/icons/48x48/apps/io.github.waysole.Waysole.png
+      - run: mise exec -- resvg --skip-system-fonts -w 128 -h 128 artwork/waysole-osc11.svg dist/package-assets/icons/128x128/apps/io.github.waysole.Waysole.png
+      - run: mise exec -- resvg --skip-system-fonts -w 256 -h 256 artwork/waysole-osc11.svg dist/package-assets/icons/256x256/apps/io.github.waysole.Waysole.png
+      - run: mise exec -- resvg --skip-system-fonts -w 512 -h 512 artwork/waysole-osc11.svg dist/package-assets/icons/512x512/apps/io.github.waysole.Waysole.png
+      - run: cp artwork/waysole-osc11.svg dist/package-assets/icons/scalable/apps/io.github.waysole.Waysole.svg
