@@ -36,11 +36,7 @@ pub struct SavedSession {
 
 impl SavedWorkspaceState {
     pub fn path() -> PathBuf {
-        dirs::state_dir()
-            .or_else(dirs::data_local_dir)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("waysole")
-            .join("workspace.toml")
+        super::state_dir().join("workspace.toml")
     }
 
     pub fn load() -> Option<Self> {

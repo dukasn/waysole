@@ -23,7 +23,7 @@ tasks:
   dev:
     stage: Test
     description: "Run the development environment"
-    run: mise exec -- cargo run
+    run: WAYSOLE_CONFIG_DIR="$PWD/.cache/dev/config" WAYSOLE_STATE_DIR="$PWD/.cache/dev/state" mise exec -- cargo run
   fmt:
     stage: Check
     description: "Check Rust formatting"

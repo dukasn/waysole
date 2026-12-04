@@ -3,11 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 fn scrollback_dir() -> PathBuf {
-    dirs::state_dir()
-        .or_else(dirs::data_local_dir)
-        .unwrap_or_else(|| PathBuf::from("."))
-        .join("waysole")
-        .join("scrollback")
+    super::state_dir().join("scrollback")
 }
 
 fn scrollback_path(snapshot_id: &str) -> PathBuf {

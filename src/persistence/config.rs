@@ -65,10 +65,7 @@ impl Default for AppConfig {
 
 impl AppConfig {
     pub fn path() -> PathBuf {
-        dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("waysole")
-            .join("config.toml")
+        super::config_dir().join("config.toml")
     }
 
     pub fn load() -> Self {

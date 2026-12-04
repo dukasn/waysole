@@ -71,7 +71,18 @@ impl ConfigStore {
 }
 
 pub fn run() -> gtk::glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    let isolated = [
+        "WAYSOLE_CONFIG_DIR",
+        "WAYSOLE_STATE_DIR",
+        "WAYSOLE_NON_UNIQUE",
+    ]
+    .iter()
+    .any(|var| std::env::var_os(var).is_some_and(|val| !val.is_empty()));
+    let mut builder = adw::Application::builder().application_id(APP_ID);
+    if isolated {
+        builder = builder.flags(gio::ApplicationFlags::NON_UNIQUE);
+    }
+    let app = builder.build();
     app.connect_activate(build_window);
     app.run()
 }
