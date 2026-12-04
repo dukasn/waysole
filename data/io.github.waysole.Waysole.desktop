@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Waysole
+Comment=Wayland-native terminal workspace
+Exec=waysole
+Icon=io.github.waysole.Waysole
+Terminal=false
+Categories=System;TerminalEmulator;
+Keywords=terminal;shell;command;prompt;
+StartupNotify=true

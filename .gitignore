@@ -8,6 +8,7 @@
 # Explicitly allow standard root files and directories
 !/.gitignore
 !/.mise.toml
+!/mise.toml
 !/mise.lock
 !/Cargo.toml
 !/Cargo.lock
@@ -15,6 +16,7 @@
 !/data/
 /data/*
 !/data/waysole.gresource.xml
+!/data/io.github.waysole.Waysole.desktop
 !/artwork/
 /artwork/*
 !/artwork/waysole-osc11.svg
