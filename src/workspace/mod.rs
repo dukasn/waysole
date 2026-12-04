@@ -116,6 +116,7 @@ pub struct WorkspaceUi {
     pub default_cwd: Rc<RefCell<String>>,
     pub restore_on_startup: bool,
     pub restore_scrollback: Rc<Cell<bool>>,
+    pub on_session_activated: Rc<dyn Fn()>,
 }
 
 struct WorkspaceState {

@@ -531,6 +531,7 @@ impl WorkspaceController {
             .set_subtitle(&format!("{group_name} · {cwd}"));
         self.update_chrome_css(palette_override.as_deref(), bg);
         self.mark_dirty();
+        (self.ui.on_session_activated)();
     }
 
     pub(super) fn handle_session_event(&self, session_id: usize, event: SessionEvent) {

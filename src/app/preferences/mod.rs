@@ -8,6 +8,8 @@ pub(super) fn show_preferences_dialog(
     split: &adw::OverlaySplitView,
     sidebar: &SidebarParts,
     sidebar_mode: &Rc<Cell<bool>>,
+    viewport_tier: &Rc<Cell<ViewportTier>>,
+    narrow_reveal_button: &gtk::Button,
     config_store: &ConfigStore,
     sync_header_bg: &Rc<Cell<bool>>,
     smooth_sidebar: &Rc<Cell<bool>>,
@@ -369,13 +371,16 @@ pub(super) fn show_preferences_dialog(
         let split = split.clone();
         let sidebar = clone_sidebar_parts(sidebar);
         let sidebar_mode = sidebar_mode.clone();
+        let viewport_tier = viewport_tier.clone();
         let smooth_sidebar = smooth_sidebar.clone();
         let config_store = config_store.clone();
         expanded_sidebar_row.connect_active_notify(move |row| {
             let active = row.is_active();
             if sidebar_mode.get() != active {
                 sidebar_mode.set(active);
-                set_sidebar_mode(&split, &sidebar, active, smooth_sidebar.get());
+                if viewport_tier.get() == ViewportTier::Wide {
+                    set_sidebar_mode(&split, &sidebar, active, smooth_sidebar.get());
+                }
                 config_store.update(|cfg| cfg.sidebar_expanded = active);
             }
         });
@@ -455,6 +460,8 @@ pub(super) fn show_preferences_dialog(
         let content_toolbar = content_toolbar.clone();
         let content_header = content_header.clone();
         let content_title = content_title.clone();
+        let narrow_reveal_button = narrow_reveal_button.clone();
+        let viewport_tier = viewport_tier.clone();
         let config_store = config_store.clone();
         overlay_row.connect_active_notify(move |row| {
             let active = row.is_active();
@@ -465,7 +472,8 @@ pub(super) fn show_preferences_dialog(
                     &content_toolbar,
                     &content_header,
                     &content_title,
-                    active,
+                    &narrow_reveal_button,
+                    active && viewport_tier.get() != ViewportTier::Narrow,
                 );
                 config_store.update(|cfg| cfg.overlay_titlebar = active);
             }

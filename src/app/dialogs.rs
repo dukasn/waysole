@@ -52,6 +52,7 @@ pub(super) fn apply_titlebar_overlay(
     toolbar: &adw::ToolbarView,
     header: &adw::HeaderBar,
     title: &adw::WindowTitle,
+    narrow_reveal_button: &gtk::Button,
     overlay: bool,
 ) {
     let header_is_overlaid = header.parent().as_ref() == Some(content_overlay.upcast_ref());
@@ -62,6 +63,35 @@ pub(super) fn apply_titlebar_overlay(
         content_overlay.remove_overlay(header);
         toolbar.add_top_bar(header);
     }
+
+    let reveal_is_overlaid =
+        narrow_reveal_button.parent().as_ref() == Some(content_overlay.upcast_ref());
+    if overlay {
+        if !reveal_is_overlaid {
+            if narrow_reveal_button.parent().is_some() {
+                header.remove(narrow_reveal_button);
+            }
+            content_overlay.add_overlay(narrow_reveal_button);
+        }
+        narrow_reveal_button.set_halign(gtk::Align::Start);
+        narrow_reveal_button.set_valign(gtk::Align::Start);
+        narrow_reveal_button.set_margin_top(6);
+        narrow_reveal_button.set_margin_start(6);
+        narrow_reveal_button.add_css_class("overlay-sidebar-button");
+    } else {
+        if reveal_is_overlaid {
+            content_overlay.remove_overlay(narrow_reveal_button);
+        }
+        if narrow_reveal_button.parent().is_none() {
+            header.pack_start(narrow_reveal_button);
+        }
+        narrow_reveal_button.set_halign(gtk::Align::Center);
+        narrow_reveal_button.set_valign(gtk::Align::Center);
+        narrow_reveal_button.set_margin_top(0);
+        narrow_reveal_button.set_margin_start(0);
+        narrow_reveal_button.remove_css_class("overlay-sidebar-button");
+    }
+
     toolbar.set_extend_content_to_top_edge(overlay);
     title.set_visible(!overlay);
     header.set_halign(if overlay {

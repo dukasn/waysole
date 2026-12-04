@@ -644,13 +644,15 @@ mod overview_hover_tests {
         header.set_title_widget(Some(&title));
         let action = gtk::Button::with_label("Menu");
         header.pack_end(&action);
+        let narrow_btn = gtk::Button::new();
+        narrow_btn.set_visible(false);
         toolbar.add_top_bar(&header);
         let terminal = gtk::DrawingArea::new();
         terminal.set_vexpand(true);
         toolbar.set_content(Some(&terminal));
         window.set_child(Some(&overlay));
 
-        apply_titlebar_overlay(&overlay, &toolbar, &header, &title, true);
+        apply_titlebar_overlay(&overlay, &toolbar, &header, &title, &narrow_btn, true);
         window.present();
         let context = gtk::glib::MainContext::default();
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -685,7 +687,7 @@ mod overview_hover_tests {
             "window action is not targetable"
         );
 
-        apply_titlebar_overlay(&overlay, &toolbar, &header, &title, false);
+        apply_titlebar_overlay(&overlay, &toolbar, &header, &title, &narrow_btn, false);
         assert_eq!(header.halign(), gtk::Align::Fill);
         assert!(title.is_visible());
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
@@ -709,7 +711,7 @@ mod overview_hover_tests {
             .pick(20.0, 10.0, gtk::PickFlags::DEFAULT)
             .expect("normal titlebar has no target");
         assert_ne!(target, terminal.clone().upcast::<gtk::Widget>());
-        apply_titlebar_overlay(&overlay, &toolbar, &header, &title, true);
+        apply_titlebar_overlay(&overlay, &toolbar, &header, &title, &narrow_btn, true);
         assert_eq!(header.parent().as_ref(), Some(overlay.upcast_ref()));
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
         while terminal

@@ -63,6 +63,7 @@ mod context_menu_tests {
             default_cwd: Rc::new(RefCell::new("/tmp".to_string())),
             restore_on_startup: false,
             restore_scrollback: Rc::new(Cell::new(false)),
+            on_session_activated: Rc::new(|| {}),
         };
         WorkspaceController {
             state: Rc::new(RefCell::new(WorkspaceState {

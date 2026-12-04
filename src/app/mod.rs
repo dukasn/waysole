@@ -19,7 +19,10 @@ mod theme;
 use dialogs::{apply_titlebar_overlay, show_about_dialog, show_shortcuts_dialog};
 use menu::make_primary_menu_button;
 use preferences::show_preferences_dialog;
-use sidebar::{SidebarParts, clone_sidebar_parts, make_sidebar, set_sidebar_mode};
+use sidebar::{
+    SidebarParts, ViewportTier, clone_sidebar_parts, configure_rail_control, make_sidebar,
+    set_sidebar_mode, sync_responsive_sidebar,
+};
 pub(crate) use theme::install_session_css;
 use theme::{
     build_terminal_theme, install_palette_css, install_zoom_css, make_palette_grid,
@@ -139,6 +142,11 @@ fn build_window(app: &adw::Application) {
     let zoom_label = gtk::Label::new(Some(&format!("{}%", zoom_percent.get())));
     let content_header = adw::HeaderBar::new();
     content_header.add_css_class("flat");
+    let narrow_reveal_button = gtk::Button::from_icon_name("sidebar-show-symbolic");
+    configure_rail_control(&narrow_reveal_button);
+    narrow_reveal_button.set_action_name(Some("win.toggle-sidebar"));
+    narrow_reveal_button.set_tooltip_text(Some("Show sessions (Ctrl+Shift+B)"));
+    narrow_reveal_button.set_visible(false);
     let content_title = adw::WindowTitle::new("Waysole", "");
     content_header.set_title_widget(Some(&content_title));
     content_header.pack_end(&make_primary_menu_button(&zoom_label, &config_store));
@@ -151,6 +159,7 @@ fn build_window(app: &adw::Application) {
         &content_toolbar,
         &content_header,
         &content_title,
+        &narrow_reveal_button,
         overlay_titlebar.get(),
     );
 
@@ -235,6 +244,90 @@ fn build_window(app: &adw::Application) {
     let zoom_provider = install_zoom_css(&initial_config);
     let _palette_provider = install_palette_css();
     let terminal_theme = Rc::new(RefCell::new(build_terminal_theme(&initial_config)));
+    let viewport_tier = Rc::new(Cell::new(ViewportTier::Wide));
+    let medium_active = Rc::new(Cell::new(false));
+    let narrow_active = Rc::new(Cell::new(false));
+    let update_breakpoint_tier = {
+        let split = split.clone();
+        let sidebar = clone_sidebar_parts(&sidebar);
+        let sidebar_mode = sidebar_mode.clone();
+        let smooth_sidebar = smooth_sidebar.clone();
+        let viewport_tier = viewport_tier.clone();
+        let medium_active = medium_active.clone();
+        let narrow_active = narrow_active.clone();
+        let overlay_titlebar = overlay_titlebar.clone();
+        let content_overlay = content_overlay.clone();
+        let content_toolbar = content_toolbar.clone();
+        let content_header = content_header.clone();
+        let content_title = content_title.clone();
+        let narrow_reveal_button = narrow_reveal_button.clone();
+        Rc::new(move || {
+            let next_tier = if narrow_active.get() {
+                ViewportTier::Narrow
+            } else if medium_active.get() {
+                ViewportTier::Medium
+            } else {
+                ViewportTier::Wide
+            };
+            if viewport_tier.get() != next_tier {
+                viewport_tier.set(next_tier);
+                apply_titlebar_overlay(
+                    &content_overlay,
+                    &content_toolbar,
+                    &content_header,
+                    &content_title,
+                    &narrow_reveal_button,
+                    overlay_titlebar.get() && next_tier != ViewportTier::Narrow,
+                );
+                sync_responsive_sidebar(
+                    &split,
+                    &sidebar,
+                    sidebar_mode.get(),
+                    next_tier,
+                    &narrow_reveal_button,
+                    smooth_sidebar.get(),
+                );
+            }
+        })
+    };
+    {
+        let bp_medium = adw::Breakpoint::new(
+            adw::BreakpointCondition::parse("max-width: 759sp")
+                .expect("valid medium breakpoint condition"),
+        );
+        let medium_a = medium_active.clone();
+        let update_a = update_breakpoint_tier.clone();
+        bp_medium.connect_apply(move |_| {
+            medium_a.set(true);
+            update_a();
+        });
+        let medium_u = medium_active.clone();
+        let update_u = update_breakpoint_tier.clone();
+        bp_medium.connect_unapply(move |_| {
+            medium_u.set(false);
+            update_u();
+        });
+        window.add_breakpoint(bp_medium);
+
+        let bp_narrow = adw::Breakpoint::new(
+            adw::BreakpointCondition::parse("max-width: 539sp")
+                .expect("valid narrow breakpoint condition"),
+        );
+        let narrow_a = narrow_active.clone();
+        let update_na = update_breakpoint_tier.clone();
+        bp_narrow.connect_apply(move |_| {
+            narrow_a.set(true);
+            update_na();
+        });
+        let narrow_u = narrow_active.clone();
+        let update_nu = update_breakpoint_tier;
+        bp_narrow.connect_unapply(move |_| {
+            narrow_u.set(false);
+            update_nu();
+        });
+        window.add_breakpoint(bp_narrow);
+    }
+
     let content_title_for_ui = content_title.clone();
     let workspace = WorkspaceController::new(WorkspaceUi {
         tab_view,
@@ -256,6 +349,15 @@ fn build_window(app: &adw::Application) {
         default_cwd: default_cwd.clone(),
         restore_on_startup: initial_config.restore_on_startup,
         restore_scrollback: restore_scrollback.clone(),
+        on_session_activated: {
+            let split = split.clone();
+            let viewport_tier = viewport_tier.clone();
+            Rc::new(move || {
+                if viewport_tier.get() == ViewportTier::Narrow && split.shows_sidebar() {
+                    split.set_show_sidebar(false);
+                }
+            })
+        },
     });
     workspace.refresh_active_chrome();
     {
@@ -287,6 +389,8 @@ fn build_window(app: &adw::Application) {
         &split,
         &sidebar,
         &sidebar_mode,
+        &viewport_tier,
+        &narrow_reveal_button,
         &smooth_sidebar,
         &sync_header_bg,
         &overlay_titlebar,
@@ -349,6 +453,8 @@ fn register_window_actions(
     split: &adw::OverlaySplitView,
     sidebar: &SidebarParts,
     sidebar_mode: &Rc<Cell<bool>>,
+    viewport_tier: &Rc<Cell<ViewportTier>>,
+    narrow_reveal_button: &gtk::Button,
     smooth_sidebar: &Rc<Cell<bool>>,
     sync_header_bg: &Rc<Cell<bool>>,
     overlay_titlebar: &Rc<Cell<bool>>,
@@ -370,10 +476,12 @@ fn register_window_actions(
     let toggle_overlay = gio::SimpleAction::new("toggle-titlebar-overlay", None);
     {
         let overlay_titlebar = overlay_titlebar.clone();
+        let viewport_tier = viewport_tier.clone();
         let content_overlay = content_overlay.clone();
         let content_toolbar = content_toolbar.clone();
         let content_header = content_header.clone();
         let content_title = content_title.clone();
+        let narrow_reveal_button = narrow_reveal_button.clone();
         let config_store = config_store.clone();
         toggle_overlay.connect_activate(move |_, _| {
             let next = !overlay_titlebar.get();
@@ -383,7 +491,8 @@ fn register_window_actions(
                 &content_toolbar,
                 &content_header,
                 &content_title,
-                next,
+                &narrow_reveal_button,
+                next && viewport_tier.get() != ViewportTier::Narrow,
             );
             config_store.update(|cfg| cfg.overlay_titlebar = next);
         });
@@ -395,9 +504,14 @@ fn register_window_actions(
         let split = split.clone();
         let sidebar = clone_sidebar_parts(sidebar);
         let mode = sidebar_mode.clone();
+        let viewport_tier = viewport_tier.clone();
         let smooth = smooth_sidebar.clone();
         let config_store = config_store.clone();
         toggle_sidebar.connect_activate(move |_, _| {
+            if viewport_tier.get() == ViewportTier::Narrow {
+                split.set_show_sidebar(!split.shows_sidebar());
+                return;
+            }
             let next = !mode.get();
             mode.set(next);
             set_sidebar_mode(&split, &sidebar, next, smooth.get());
@@ -528,6 +642,8 @@ fn register_window_actions(
         let split = split.clone();
         let sidebar = clone_sidebar_parts(sidebar);
         let sidebar_mode = sidebar_mode.clone();
+        let viewport_tier = viewport_tier.clone();
+        let narrow_reveal_button = narrow_reveal_button.clone();
         let config_store = config_store.clone();
         let sync_header_bg = sync_header_bg.clone();
         let smooth_sidebar = smooth_sidebar.clone();
@@ -550,6 +666,8 @@ fn register_window_actions(
                 &split,
                 &sidebar,
                 &sidebar_mode,
+                &viewport_tier,
+                &narrow_reveal_button,
                 &config_store,
                 &sync_header_bg,
                 &smooth_sidebar,

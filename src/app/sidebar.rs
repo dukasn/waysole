@@ -1,10 +1,18 @@
 use super::*;
 use crate::context_menu::{attach_context_menu, make_context_popover};
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum ViewportTier {
+    Wide,
+    Medium,
+    Narrow,
+}
+
 pub(super) struct SidebarParts {
     pub(super) toolbar: adw::ToolbarView,
     pub(super) top_stack: gtk::Stack,
     pub(super) content_stack: gtk::Stack,
+    pub(super) toggle_button: gtk::Button,
     pub(super) expanded_groups_stack: gtk::Stack,
     pub(super) compact_groups_stack: gtk::Stack,
     pub(super) switcher_strip: gtk::Box,
@@ -170,6 +178,7 @@ pub(super) fn make_sidebar() -> SidebarParts {
         toolbar,
         top_stack,
         content_stack,
+        toggle_button,
         expanded_groups_stack,
         compact_groups_stack,
         switcher_strip,
@@ -218,7 +227,7 @@ fn wrap_horizontal_clip(child: &impl IsA<gtk::Widget>, vexpand: bool) -> gtk::Sc
 }
 
 /// Applies shared sizing and centering for compact sidebar rail controls.
-fn configure_rail_control(widget: &impl IsA<gtk::Widget>) {
+pub(super) fn configure_rail_control(widget: &impl IsA<gtk::Widget>) {
     widget.add_css_class("sidebar-rail-control");
     widget.set_size_request(SIDEBAR_CONTROL_SIZE, SIDEBAR_CONTROL_SIZE);
     widget.set_halign(gtk::Align::Center);
@@ -230,11 +239,58 @@ pub(super) fn clone_sidebar_parts(sidebar: &SidebarParts) -> SidebarParts {
         toolbar: sidebar.toolbar.clone(),
         top_stack: sidebar.top_stack.clone(),
         content_stack: sidebar.content_stack.clone(),
+        toggle_button: sidebar.toggle_button.clone(),
         expanded_groups_stack: sidebar.expanded_groups_stack.clone(),
         compact_groups_stack: sidebar.compact_groups_stack.clone(),
         switcher_strip: sidebar.switcher_strip.clone(),
         compact_switcher_strip: sidebar.compact_switcher_strip.clone(),
         animation: sidebar.animation.clone(),
+    }
+}
+
+pub(super) fn sync_responsive_sidebar(
+    split: &adw::OverlaySplitView,
+    sidebar: &SidebarParts,
+    preferred_expanded: bool,
+    tier: ViewportTier,
+    narrow_reveal_button: &gtk::Button,
+    animate: bool,
+) {
+    match tier {
+        ViewportTier::Wide => {
+            split.set_collapsed(false);
+            split.set_show_sidebar(true);
+            narrow_reveal_button.set_visible(false);
+            sidebar
+                .toggle_button
+                .set_tooltip_text(Some(if preferred_expanded {
+                    "Use compact sidebar (Ctrl+Shift+B)"
+                } else {
+                    "Expand sidebar (Ctrl+Shift+B)"
+                }));
+            set_sidebar_mode(split, sidebar, preferred_expanded, animate);
+        }
+        ViewportTier::Medium => {
+            split.set_collapsed(false);
+            split.set_show_sidebar(true);
+            narrow_reveal_button.set_visible(false);
+            sidebar
+                .toggle_button
+                .set_tooltip_text(Some("Use compact sidebar (Ctrl+Shift+B)"));
+            set_sidebar_mode(split, sidebar, false, animate);
+        }
+        ViewportTier::Narrow => {
+            split.set_collapsed(true);
+            split.set_show_sidebar(false);
+            narrow_reveal_button.set_visible(true);
+            sidebar
+                .toggle_button
+                .set_tooltip_text(Some("Close sessions (Ctrl+Shift+B)"));
+            set_sidebar_mode(split, sidebar, true, false);
+            split.set_min_sidebar_width(SIDEBAR_EXPANDED_MIN_WIDTH as f64);
+            split.set_max_sidebar_width(600.0);
+            split.set_sidebar_width_fraction(1.0);
+        }
     }
 }
 
