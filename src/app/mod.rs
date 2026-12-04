@@ -1,0 +1,586 @@
+use crate::color::Rgb;
+use crate::palette::{PALETTES, find_palette};
+use crate::persistence::{AppConfig, SavedWorkspaceState};
+use crate::session::TerminalTheme;
+use crate::ui_tokens::*;
+use crate::workspace::{WorkspaceController, WorkspaceUi};
+use adw::prelude::*;
+use gtk::gio;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+mod dialogs;
+mod menu;
+mod preferences;
+mod sidebar;
+mod theme;
+
+use dialogs::{apply_titlebar_overlay, show_about_dialog, show_shortcuts_dialog};
+use menu::make_primary_menu_button;
+use preferences::show_preferences_dialog;
+use sidebar::{SidebarParts, clone_sidebar_parts, make_sidebar, set_sidebar_mode};
+pub(crate) use theme::install_session_css;
+use theme::{
+    build_terminal_theme, install_palette_css, install_zoom_css, make_palette_grid,
+    update_session_css, update_zoom_css,
+};
+
+const APP_ID: &str = "io.github.waysole.Waysole";
+const ICON_RESOURCE_PATH: &str = "/io/github/waysole/Waysole/icons";
+
+fn register_app_icon() {
+    static REGISTER: std::sync::Once = std::sync::Once::new();
+    REGISTER.call_once(|| {
+        gio::resources_register_include!("waysole.gresource")
+            .expect("failed to register application artwork");
+        let display = gtk::gdk::Display::default().expect("GTK display unavailable");
+        gtk::IconTheme::for_display(&display).add_resource_path(ICON_RESOURCE_PATH);
+    });
+}
+
+#[derive(Clone)]
+struct ConfigStore {
+    data: Rc<RefCell<AppConfig>>,
+    save_scheduled: Rc<Cell<bool>>,
+}
+
+impl ConfigStore {
+    fn load() -> Self {
+        Self {
+            data: Rc::new(RefCell::new(AppConfig::load())),
+            save_scheduled: Rc::new(Cell::new(false)),
+        }
+    }
+
+    fn update(&self, mutate: impl FnOnce(&mut AppConfig)) {
+        mutate(&mut self.data.borrow_mut());
+        if self.save_scheduled.replace(true) {
+            return;
+        }
+        let store = self.clone();
+        gtk::glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            store.save_now();
+        });
+    }
+
+    fn save_now(&self) {
+        self.save_scheduled.set(false);
+        self.data.borrow().save();
+    }
+}
+
+pub fn run() -> gtk::glib::ExitCode {
+    let app = adw::Application::builder().application_id(APP_ID).build();
+    app.connect_activate(build_window);
+    app.run()
+}
+
+fn make_overview_toolbar() -> adw::ToolbarView {
+    let toolbar = adw::ToolbarView::new();
+    toolbar.add_css_class("workspace-overview");
+    toolbar
+}
+
+fn build_window(app: &adw::Application) {
+    register_app_icon();
+    gtk::Window::set_default_icon_name(APP_ID);
+    let config_store = ConfigStore::load();
+    let initial_config = config_store.data.borrow().clone();
+
+    let style_manager = adw::StyleManager::default();
+    style_manager.set_color_scheme(match initial_config.color_scheme.as_str() {
+        "light" => adw::ColorScheme::ForceLight,
+        "dark" => adw::ColorScheme::ForceDark,
+        _ => adw::ColorScheme::Default,
+    });
+
+    let window = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Waysole")
+        .default_width(initial_config.window_width.max(480))
+        .default_height(initial_config.window_height.max(360))
+        .build();
+
+    let split = adw::OverlaySplitView::new();
+    split.set_show_sidebar(true);
+    split.set_sidebar_width_fraction(SIDEBAR_EXPANDED_WIDTH_FRACTION);
+    split.set_min_sidebar_width(SIDEBAR_EXPANDED_MIN_WIDTH as f64);
+    split.set_max_sidebar_width(SIDEBAR_EXPANDED_MAX_WIDTH as f64);
+
+    let sidebar = make_sidebar();
+    split.set_sidebar(Some(&sidebar.toolbar));
+
+    let sidebar_mode = Rc::new(Cell::new(initial_config.sidebar_expanded));
+    let overlay_titlebar = Rc::new(Cell::new(initial_config.overlay_titlebar));
+    let sync_header_bg = Rc::new(Cell::new(initial_config.sync_header_bg));
+    let smooth_sidebar = Rc::new(Cell::new(initial_config.smooth_sidebar));
+    let active_palette = Rc::new(RefCell::new(initial_config.palette.clone()));
+    let default_cwd = Rc::new(RefCell::new(initial_config.default_cwd.clone()));
+    let restore_scrollback = Rc::new(Cell::new(initial_config.restore_scrollback));
+    let zoom_percent = Rc::new(Cell::new(initial_config.zoom_percent.clamp(50, 200)));
+    if !initial_config.sidebar_expanded {
+        set_sidebar_mode(&split, &sidebar, false, false);
+    }
+
+    let content_toolbar = adw::ToolbarView::new();
+    content_toolbar.add_css_class("terminal-content-pane");
+    let zoom_label = gtk::Label::new(Some(&format!("{}%", zoom_percent.get())));
+    let content_header = adw::HeaderBar::new();
+    content_header.add_css_class("flat");
+    let content_title = adw::WindowTitle::new("Waysole", "");
+    content_header.set_title_widget(Some(&content_title));
+    content_header.pack_end(&make_primary_menu_button(&zoom_label, &config_store));
+    content_toolbar.add_top_bar(&content_header);
+    let content_overlay = gtk::Overlay::new();
+    content_overlay.add_css_class("terminal-content-overlay");
+    content_overlay.set_child(Some(&content_toolbar));
+    apply_titlebar_overlay(
+        &content_overlay,
+        &content_toolbar,
+        &content_header,
+        &content_title,
+        overlay_titlebar.get(),
+    );
+
+    let tab_view = adw::TabView::new();
+    let empty_action = gtk::Button::with_label("New Session");
+    empty_action.add_css_class("pill");
+    empty_action.add_css_class("suggested-action");
+    empty_action.set_halign(gtk::Align::Center);
+    empty_action.set_action_name(Some("win.new-session"));
+
+    let empty_status = adw::StatusPage::builder()
+        .icon_name("utilities-terminal-symbolic")
+        .title("No Open Sessions")
+        .description(
+            "Create a new session (Ctrl+Shift+T) or move one here from Workspace Overview.",
+        )
+        .child(&empty_action)
+        .build();
+
+    let content_view_stack = gtk::Stack::new();
+    content_view_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    content_view_stack.set_transition_duration(150);
+    content_view_stack.set_vexpand(true);
+    content_view_stack.add_named(&tab_view, Some("tabs"));
+    content_view_stack.add_named(&empty_status, Some("empty"));
+    content_view_stack.set_visible_child_name("tabs");
+
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.add_css_class("terminal-session");
+    body.set_vexpand(true);
+    body.append(&content_view_stack);
+    let toast_overlay = adw::ToastOverlay::new();
+    toast_overlay.set_child(Some(&body));
+    content_toolbar.set_content(Some(&toast_overlay));
+    split.set_content(Some(&content_overlay));
+
+    let window_stack = gtk::Stack::new();
+    window_stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    window_stack.set_transition_duration(120);
+    window_stack.add_named(&split, Some("main"));
+
+    let overview_toolbar = make_overview_toolbar();
+    let overview_header = adw::HeaderBar::new();
+    overview_header.add_css_class("flat");
+    let overview_new_ws = gtk::Button::from_icon_name("list-add-symbolic");
+    overview_new_ws.set_tooltip_text(Some("New workspace (Ctrl+Shift+G)"));
+    overview_new_ws.set_action_name(Some("win.new-workspace"));
+    overview_header.pack_start(&overview_new_ws);
+    overview_header.set_title_widget(Some(&adw::WindowTitle::new(
+        "Workspace Overview",
+        "Click a session to open it, or drag it to another workspace",
+    )));
+    let overview_close = gtk::Button::with_label("Done");
+    overview_close.add_css_class("suggested-action");
+    overview_close.set_action_name(Some("win.tab-overview"));
+    overview_header.pack_end(&overview_close);
+    overview_toolbar.add_top_bar(&overview_header);
+
+    let overview_sections = gtk::Box::new(gtk::Orientation::Vertical, 18);
+    overview_sections.set_valign(gtk::Align::Start);
+
+    let overview_clamp = adw::Clamp::new();
+    overview_clamp.set_maximum_size(1100);
+    overview_clamp.set_tightening_threshold(700);
+    overview_clamp.set_margin_top(12);
+    overview_clamp.set_margin_bottom(24);
+    overview_clamp.set_margin_start(12);
+    overview_clamp.set_margin_end(12);
+    overview_clamp.set_child(Some(&overview_sections));
+
+    let overview_scroll = gtk::ScrolledWindow::new();
+    overview_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    overview_scroll.set_vexpand(true);
+    overview_scroll.set_child(Some(&overview_clamp));
+    overview_toolbar.set_content(Some(&overview_scroll));
+
+    window_stack.add_named(&overview_toolbar, Some("overview"));
+    window_stack.set_visible_child_name("main");
+    window.set_content(Some(&window_stack));
+
+    let css_provider = install_session_css();
+    let zoom_provider = install_zoom_css(&initial_config);
+    let _palette_provider = install_palette_css();
+    let terminal_theme = Rc::new(RefCell::new(build_terminal_theme(&initial_config)));
+    let content_title_for_ui = content_title.clone();
+    let workspace = WorkspaceController::new(WorkspaceUi {
+        tab_view,
+        content_view_stack,
+        window_stack: window_stack.clone(),
+        overview_sections,
+        toast_overlay,
+        content_title: content_title_for_ui,
+        expanded_groups_stack: sidebar.expanded_groups_stack.clone(),
+        compact_groups_stack: sidebar.compact_groups_stack.clone(),
+        switcher_strip: sidebar.switcher_strip.clone(),
+        compact_switcher_strip: sidebar.compact_switcher_strip.clone(),
+        css_provider,
+        update_css: update_session_css,
+        sync_header_bg: sync_header_bg.clone(),
+        sidebar_contrast: Cell::new(initial_config.sidebar_contrast),
+        active_palette: active_palette.clone(),
+        terminal_theme: terminal_theme.clone(),
+        default_cwd: default_cwd.clone(),
+        restore_on_startup: initial_config.restore_on_startup,
+        restore_scrollback: restore_scrollback.clone(),
+    });
+    workspace.refresh_active_chrome();
+    {
+        let settings = gtk::Settings::default().expect("GTK settings unavailable");
+        let mut handlers = Vec::new();
+        for property in [
+            "gtk-cursor-blink",
+            "gtk-cursor-blink-time",
+            "gtk-cursor-blink-timeout",
+            "gtk-enable-animations",
+        ] {
+            let workspace = workspace.clone();
+            handlers.push(settings.connect_notify_local(Some(property), move |_, _| {
+                workspace.refresh_terminal_views();
+            }));
+        }
+        let handlers = RefCell::new(handlers);
+        window.connect_destroy(move |_| {
+            for handler in handlers.borrow_mut().drain(..) {
+                settings.disconnect(handler);
+            }
+        });
+        let workspace = workspace.clone();
+        window.connect_is_active_notify(move |_| workspace.refresh_terminal_views());
+    }
+    register_window_actions(
+        app,
+        &window,
+        &split,
+        &sidebar,
+        &sidebar_mode,
+        &smooth_sidebar,
+        &sync_header_bg,
+        &overlay_titlebar,
+        &content_overlay,
+        &content_toolbar,
+        &content_header,
+        &content_title,
+        &active_palette,
+        &terminal_theme,
+        &default_cwd,
+        &restore_scrollback,
+        &window_stack,
+        &workspace,
+        &zoom_label,
+        &zoom_percent,
+        &zoom_provider,
+        &config_store,
+    );
+
+    {
+        let workspace = workspace.clone();
+        let config_store = config_store.clone();
+        window.connect_close_request(move |win| {
+            let (w, h) = (win.width(), win.height());
+            if w > 0 && h > 0 {
+                config_store.update(|cfg| {
+                    cfg.window_width = w;
+                    cfg.window_height = h;
+                });
+            }
+            config_store.save_now();
+            workspace.save_now();
+            gtk::glib::Propagation::Proceed
+        });
+    }
+
+    let key_controller = gtk::EventControllerKey::new();
+    {
+        let workspace = workspace.clone();
+        let window_stack = window_stack.clone();
+        key_controller.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape
+                && window_stack.visible_child_name().as_deref() == Some("overview")
+            {
+                workspace.set_overview_open(false);
+                return gtk::glib::Propagation::Stop;
+            }
+            gtk::glib::Propagation::Proceed
+        });
+    }
+    window.add_controller(key_controller);
+
+    window.present();
+}
+
+#[allow(clippy::too_many_arguments)]
+fn register_window_actions(
+    app: &adw::Application,
+    window: &adw::ApplicationWindow,
+    split: &adw::OverlaySplitView,
+    sidebar: &SidebarParts,
+    sidebar_mode: &Rc<Cell<bool>>,
+    smooth_sidebar: &Rc<Cell<bool>>,
+    sync_header_bg: &Rc<Cell<bool>>,
+    overlay_titlebar: &Rc<Cell<bool>>,
+    content_overlay: &gtk::Overlay,
+    content_toolbar: &adw::ToolbarView,
+    content_header: &adw::HeaderBar,
+    content_title: &adw::WindowTitle,
+    active_palette: &Rc<RefCell<String>>,
+    terminal_theme: &Rc<RefCell<TerminalTheme>>,
+    default_cwd: &Rc<RefCell<String>>,
+    restore_scrollback: &Rc<Cell<bool>>,
+    window_stack: &gtk::Stack,
+    workspace: &WorkspaceController,
+    zoom_label: &gtk::Label,
+    zoom_percent: &Rc<Cell<u32>>,
+    zoom_provider: &gtk::CssProvider,
+    config_store: &ConfigStore,
+) {
+    let toggle_overlay = gio::SimpleAction::new("toggle-titlebar-overlay", None);
+    {
+        let overlay_titlebar = overlay_titlebar.clone();
+        let content_overlay = content_overlay.clone();
+        let content_toolbar = content_toolbar.clone();
+        let content_header = content_header.clone();
+        let content_title = content_title.clone();
+        let config_store = config_store.clone();
+        toggle_overlay.connect_activate(move |_, _| {
+            let next = !overlay_titlebar.get();
+            overlay_titlebar.set(next);
+            apply_titlebar_overlay(
+                &content_overlay,
+                &content_toolbar,
+                &content_header,
+                &content_title,
+                next,
+            );
+            config_store.update(|cfg| cfg.overlay_titlebar = next);
+        });
+    }
+    window.add_action(&toggle_overlay);
+    app.set_accels_for_action("win.toggle-titlebar-overlay", &["<Primary><Shift>h"]);
+    let toggle_sidebar = gio::SimpleAction::new("toggle-sidebar", None);
+    {
+        let split = split.clone();
+        let sidebar = clone_sidebar_parts(sidebar);
+        let mode = sidebar_mode.clone();
+        let smooth = smooth_sidebar.clone();
+        let config_store = config_store.clone();
+        toggle_sidebar.connect_activate(move |_, _| {
+            let next = !mode.get();
+            mode.set(next);
+            set_sidebar_mode(&split, &sidebar, next, smooth.get());
+            config_store.update(|cfg| cfg.sidebar_expanded = next);
+        });
+    }
+    window.add_action(&toggle_sidebar);
+    app.set_accels_for_action("win.toggle-sidebar", &["<Primary><Shift>b"]);
+
+    let new_session = gio::SimpleAction::new("new-session", None);
+    {
+        let workspace = workspace.clone();
+        new_session.connect_activate(move |_, _| {
+            workspace.create_session_in_active_group();
+        });
+    }
+    window.add_action(&new_session);
+    app.set_accels_for_action("win.new-session", &["<Primary><Shift>t"]);
+
+    let close_session = gio::SimpleAction::new("close-session", None);
+    {
+        let workspace = workspace.clone();
+        close_session.connect_activate(move |_, _| {
+            workspace.close_active_session();
+        });
+    }
+    window.add_action(&close_session);
+    app.set_accels_for_action("win.close-session", &["<Primary><Shift>w"]);
+
+    let new_workspace = gio::SimpleAction::new("new-workspace", None);
+    {
+        let workspace = workspace.clone();
+        new_workspace.connect_activate(move |_, _| {
+            workspace.create_group(None, true);
+        });
+    }
+    window.add_action(&new_workspace);
+    app.set_accels_for_action("win.new-workspace", &["<Primary><Shift>g"]);
+
+    let next_workspace = gio::SimpleAction::new("next-workspace", None);
+    {
+        let workspace = workspace.clone();
+        next_workspace.connect_activate(move |_, _| {
+            workspace.cycle_group(1);
+        });
+    }
+    window.add_action(&next_workspace);
+    app.set_accels_for_action("win.next-workspace", &["<Primary><Alt>Right"]);
+
+    let prev_workspace = gio::SimpleAction::new("prev-workspace", None);
+    {
+        let workspace = workspace.clone();
+        prev_workspace.connect_activate(move |_, _| {
+            workspace.cycle_group(-1);
+        });
+    }
+    window.add_action(&prev_workspace);
+    app.set_accels_for_action("win.prev-workspace", &["<Primary><Alt>Left"]);
+
+    let overview_action = gio::SimpleAction::new("tab-overview", None);
+    {
+        let workspace = workspace.clone();
+        let window_stack = window_stack.clone();
+        overview_action.connect_activate(move |_, _| {
+            let is_open = window_stack.visible_child_name().as_deref() == Some("overview");
+            workspace.set_overview_open(!is_open);
+        });
+    }
+    window.add_action(&overview_action);
+    app.set_accels_for_action("win.tab-overview", &["<Primary><Shift>o"]);
+
+    for idx in 1..=9usize {
+        let action_name = format!("select-session-{idx}");
+        let action = gio::SimpleAction::new(&action_name, None);
+        let workspace = workspace.clone();
+        action.connect_activate(move |_, _| {
+            workspace.select_session_by_index(idx - 1);
+        });
+        window.add_action(&action);
+        let detailed = format!("win.{action_name}");
+        let accel = format!("<Primary>{idx}");
+        app.set_accels_for_action(&detailed, &[&accel]);
+    }
+
+    let fullscreen_action = gio::SimpleAction::new("fullscreen", None);
+    {
+        let window = window.clone();
+        fullscreen_action.connect_activate(move |_, _| {
+            window.set_fullscreened(!window.is_fullscreen());
+        });
+    }
+    window.add_action(&fullscreen_action);
+    app.set_accels_for_action("win.fullscreen", &["F11"]);
+
+    for (name, delta, accel) in [
+        ("zoom-in", 10i32, "<Primary>plus"),
+        ("zoom-out", -10i32, "<Primary>minus"),
+        ("zoom-reset", 0i32, "<Primary>0"),
+    ] {
+        let action = gio::SimpleAction::new(name, None);
+        let zoom_percent = zoom_percent.clone();
+        let zoom_label = zoom_label.clone();
+        let zoom_provider = zoom_provider.clone();
+        let terminal_theme = terminal_theme.clone();
+        let workspace = workspace.clone();
+        let config_store = config_store.clone();
+        action.connect_activate(move |_, _| {
+            let next = if delta == 0 {
+                100
+            } else {
+                (zoom_percent.get() as i32 + delta).clamp(50, 200) as u32
+            };
+            zoom_percent.set(next);
+            zoom_label.set_text(&format!("{next}%"));
+            config_store.update(|cfg| cfg.zoom_percent = next);
+            let cfg = config_store.data.borrow();
+            update_zoom_css(&zoom_provider, &cfg);
+            *terminal_theme.borrow_mut() = build_terminal_theme(&cfg);
+            workspace.refresh_terminal_views();
+        });
+        window.add_action(&action);
+        app.set_accels_for_action(&format!("win.{name}"), &[accel]);
+    }
+
+    let preferences_action = gio::SimpleAction::new("preferences", None);
+    {
+        let window = window.clone();
+        let split = split.clone();
+        let sidebar = clone_sidebar_parts(sidebar);
+        let sidebar_mode = sidebar_mode.clone();
+        let config_store = config_store.clone();
+        let sync_header_bg = sync_header_bg.clone();
+        let smooth_sidebar = smooth_sidebar.clone();
+        let overlay_titlebar = overlay_titlebar.clone();
+        let content_overlay = content_overlay.clone();
+        let content_toolbar = content_toolbar.clone();
+        let content_header = content_header.clone();
+        let content_title = content_title.clone();
+        let active_palette = active_palette.clone();
+        let terminal_theme = terminal_theme.clone();
+        let default_cwd = default_cwd.clone();
+        let restore_scrollback = restore_scrollback.clone();
+        let zoom_percent = zoom_percent.clone();
+        let zoom_label = zoom_label.clone();
+        let zoom_provider = zoom_provider.clone();
+        let workspace = workspace.clone();
+        preferences_action.connect_activate(move |_, _| {
+            show_preferences_dialog(
+                &window,
+                &split,
+                &sidebar,
+                &sidebar_mode,
+                &config_store,
+                &sync_header_bg,
+                &smooth_sidebar,
+                &overlay_titlebar,
+                &content_overlay,
+                &content_toolbar,
+                &content_header,
+                &content_title,
+                &active_palette,
+                &terminal_theme,
+                &default_cwd,
+                &restore_scrollback,
+                &zoom_percent,
+                &zoom_label,
+                &zoom_provider,
+                &workspace,
+            );
+        });
+    }
+    window.add_action(&preferences_action);
+    app.set_accels_for_action("win.preferences", &["<Primary>comma"]);
+
+    let shortcuts_action = gio::SimpleAction::new("shortcuts", None);
+    {
+        let window = window.clone();
+        shortcuts_action.connect_activate(move |_, _| {
+            show_shortcuts_dialog(&window);
+        });
+    }
+    window.add_action(&shortcuts_action);
+    app.set_accels_for_action("win.shortcuts", &["<Primary>question"]);
+
+    let about_action = gio::SimpleAction::new("about", None);
+    {
+        let window = window.clone();
+        about_action.connect_activate(move |_, _| {
+            show_about_dialog(&window);
+        });
+    }
+    window.add_action(&about_action);
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

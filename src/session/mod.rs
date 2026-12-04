@@ -1,0 +1,585 @@
+mod pane;
+mod preview;
+mod theme;
+
+pub use pane::TerminalSessionPane;
+pub use theme::{SessionEvent, TerminalTheme};
+
+use crate::color::Rgb;
+use crate::palette::find_palette;
+use crate::terminal::{
+    Cell as TerminalCell, PtyHandle, TermColor, TerminalEvent, TerminalGrid, resolve_indexed_color,
+};
+use gtk::glib;
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+#[cfg(test)]
+use preview::preview_markup;
+use preview::refresh_preview;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn is_emoji_cluster(ch: char, suffix: &str) -> bool {
+    let codepoint = ch as u32;
+    matches!(
+        codepoint,
+        0x2300..=0x23FF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x1F000..=0x1FAFF
+    ) || suffix.contains('\u{fe0f}')
+        || suffix.contains('\u{20e3}')
+}
+
+impl Rgb {
+    fn to_rgba(self, alpha: f32) -> gtk::gdk::RGBA {
+        gtk::gdk::RGBA::new(
+            self.0 as f32 / 255.0,
+            self.1 as f32 / 255.0,
+            self.2 as f32 / 255.0,
+            alpha,
+        )
+    }
+}
+
+pub(super) mod imp {
+    use super::*;
+
+    type SharedPty = Rc<RefCell<Option<Arc<PtyHandle>>>>;
+    type ResizeCallback = Box<dyn Fn(&TerminalGrid)>;
+
+    #[derive(Default)]
+    pub struct TerminalCanvas {
+        pub grid: RefCell<Option<Arc<Mutex<TerminalGrid>>>>,
+        pub theme: RefCell<Option<Rc<RefCell<TerminalTheme>>>>,
+        pub palette_override: RefCell<Option<String>>,
+        pub pty: RefCell<Option<SharedPty>>,
+        pub cell_metrics: Cell<(f64, f64)>,
+        pub on_resize: RefCell<Option<ResizeCallback>>,
+        pub cursor_blink_visible: Cell<bool>,
+        pub cursor_blink_source: RefCell<Option<glib::SourceId>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for TerminalCanvas {
+        const NAME: &'static str = "WaysoleTerminalCanvas";
+        type Type = super::TerminalCanvas;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for TerminalCanvas {}
+
+    impl WidgetImpl for TerminalCanvas {
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            self.parent_size_allocate(width, height, baseline);
+            let (cell_w, cell_h) = self.cell_metrics.get();
+            let (cell_w, cell_h) = if cell_w > 0.0 && cell_h > 0.0 {
+                (cell_w, cell_h)
+            } else {
+                (9.5, 18.0)
+            };
+            let cols = ((width as f64 - 16.0) / cell_w).floor().max(10.0) as usize;
+            let rows = ((height as f64 - 8.0) / cell_h).floor().max(4.0) as usize;
+            let reflow = self
+                .theme
+                .borrow()
+                .as_ref()
+                .map(|t| t.borrow().wrap_on_resize)
+                .unwrap_or(true);
+
+            if let Some(grid_arc) = self.grid.borrow().as_ref()
+                && let Ok(mut locked) = grid_arc.lock()
+            {
+                let changed = locked.viewport_cols != cols || locked.rows != rows;
+                locked.resize(cols, rows, reflow);
+                if changed && let Some(cb) = self.on_resize.borrow().as_ref() {
+                    cb(&locked);
+                }
+            }
+            if let Some(pty_rc) = self.pty.borrow().as_ref()
+                && let Some(pty) = pty_rc.borrow().as_ref()
+            {
+                pty.resize(cols as u16, rows as u16);
+            }
+        }
+
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let obj = self.obj();
+            let width = obj.width() as f32;
+            let height = obj.height() as f32;
+            if width <= 0.0 || height <= 0.0 {
+                return;
+            }
+
+            let Some(theme_rc) = self.theme.borrow().clone() else {
+                return;
+            };
+            let Some(grid_arc) = self.grid.borrow().clone() else {
+                return;
+            };
+
+            let th = theme_rc
+                .borrow()
+                .with_palette_override(self.palette_override.borrow().as_deref());
+            snapshot.append_color(
+                &th.bg.to_rgba(1.0),
+                &gtk::graphene::Rect::new(0.0, 0.0, width, height),
+            );
+
+            let layout = obj.create_pango_layout(None);
+            let mut base_desc = gtk::pango::FontDescription::from_string(&th.font_desc);
+            let base_pt = if base_desc.size() > 0 {
+                base_desc.size() as f64 / gtk::pango::SCALE as f64
+            } else {
+                11.0
+            };
+            let scaled_pt = (base_pt * (th.zoom_percent as f64 / 100.0)).max(6.0);
+            base_desc.set_size((scaled_pt * gtk::pango::SCALE as f64) as i32);
+            layout.set_font_description(Some(&base_desc));
+            layout.set_text("M");
+            let (m_w, m_h) = layout.pixel_size();
+            let cell_w = (m_w as f64 * th.column_spacing).max(6.0);
+            let cell_h = (m_h as f64 * th.line_spacing).max(10.0);
+            self.cell_metrics.set((cell_w, cell_h));
+
+            let pad_x = 8.0;
+            let pad_y = 4.0;
+            let target_cols = (((width as f64 - pad_x * 2.0) / cell_w).floor() as usize).max(10);
+            let target_rows = (((height as f64 - pad_y * 2.0) / cell_h).floor() as usize).max(4);
+
+            let Ok(mut locked) = grid_arc.lock() else {
+                return;
+            };
+            if locked.max_scrollback != th.max_scrollback {
+                locked.set_max_scrollback(th.max_scrollback);
+            }
+            if locked.viewport_cols != target_cols || locked.rows != target_rows {
+                locked.resize(target_cols, target_rows, th.wrap_on_resize);
+                if let Some(cb) = self.on_resize.borrow().as_ref() {
+                    cb(&locked);
+                }
+                if let Some(pty_rc) = self.pty.borrow().as_ref()
+                    && let Some(pty_handle) = pty_rc.borrow().as_ref()
+                {
+                    pty_handle.resize(target_cols as u16, target_rows as u16);
+                }
+            }
+
+            let visible_rows = target_rows.min(locked.rows);
+            let h_off = locked.h_scroll_offset;
+            let visible_cols = target_cols.min(locked.cols.saturating_sub(h_off));
+
+            let resolve = |tc: TermColor| th.resolve_color(tc);
+
+            let mut run_buf = String::with_capacity(128);
+            for r in 0..visible_rows {
+                let row = locked.row_slice(r);
+                let abs_line = locked.view_abs_line(r);
+                let y = pad_y + r as f64 * cell_h;
+
+                // Pass 1: non-default cell backgrounds + selection + underlines
+                for c in 0..visible_cols {
+                    let Some(cell) = row.get(h_off + c) else {
+                        break;
+                    };
+                    let mut fg_rgb = resolve(cell.fg);
+                    let mut bg_rgb = resolve(cell.bg);
+                    if cell.inverse {
+                        std::mem::swap(&mut fg_rgb, &mut bg_rgb);
+                    }
+                    let x = pad_x + c as f64 * cell_w;
+                    if bg_rgb != th.bg {
+                        snapshot.append_color(
+                            &bg_rgb.to_rgba(1.0),
+                            &gtk::graphene::Rect::new(
+                                x as f32,
+                                y as f32,
+                                (cell_w + 0.5) as f32,
+                                (cell_h + 0.5) as f32,
+                            ),
+                        );
+                    }
+                    if cell.underline {
+                        snapshot.append_color(
+                            &fg_rgb.to_rgba(1.0),
+                            &gtk::graphene::Rect::new(
+                                x as f32,
+                                (y + cell_h - 1.5) as f32,
+                                cell_w as f32,
+                                1.0,
+                            ),
+                        );
+                    }
+                }
+
+                if let Some((sel_c0, sel_c1)) =
+                    locked.row_selection_range(abs_line, h_off, visible_cols)
+                {
+                    let x0 = (pad_x + sel_c0 as f64 * cell_w).round() as f32;
+                    let x1 = (pad_x + (sel_c1 + 1) as f64 * cell_w).round() as f32;
+                    let y0 = y.round() as f32;
+                    let y1 = (pad_y + (r + 1) as f64 * cell_h).round() as f32;
+                    snapshot.append_color(
+                        &Rgb(53, 132, 228).to_rgba(0.35),
+                        &gtk::graphene::Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)),
+                    );
+                }
+
+                // Pass 2: batched ASCII runs and complete Unicode grapheme clusters.
+                let mut c = 0usize;
+                while c < visible_cols {
+                    let Some(first) = row.get(h_off + c) else {
+                        break;
+                    };
+                    if (first.ch == ' ' && first.suffix.is_empty()) || first.ch == '\0' {
+                        c += 1;
+                        continue;
+                    }
+
+                    let mut fg_rgb = resolve(first.fg);
+                    let mut bg_rgb = resolve(first.bg);
+                    if first.inverse {
+                        std::mem::swap(&mut fg_rgb, &mut bg_rgb);
+                    }
+                    if first.dim {
+                        fg_rgb = Rgb(
+                            ((fg_rgb.0 as u16 + th.bg.0 as u16) / 2) as u8,
+                            ((fg_rgb.1 as u16 + th.bg.1 as u16) / 2) as u8,
+                            ((fg_rgb.2 as u16 + th.bg.2 as u16) / 2) as u8,
+                        );
+                    }
+
+                    let mut run_desc = base_desc.clone();
+                    if is_emoji_cluster(first.ch, &first.suffix) {
+                        run_desc.set_family("Noto Color Emoji");
+                    }
+                    if first.bold {
+                        run_desc.set_weight(gtk::pango::Weight::Bold);
+                    }
+                    if first.italic {
+                        run_desc.set_style(gtk::pango::Style::Italic);
+                    }
+                    layout.set_font_description(Some(&run_desc));
+
+                    let x = pad_x + c as f64 * cell_w;
+                    if first.ch.is_ascii() && first.suffix.is_empty() {
+                        run_buf.clear();
+                        run_buf.push(first.ch);
+                        let mut next_c = c + 1;
+                        while next_c < visible_cols {
+                            let Some(next) = row.get(h_off + next_c) else {
+                                break;
+                            };
+                            if !next.ch.is_ascii()
+                                || !next.suffix.is_empty()
+                                || next.ch == '\0'
+                                || next.fg != first.fg
+                                || next.bg != first.bg
+                                || next.bold != first.bold
+                                || next.dim != first.dim
+                                || next.italic != first.italic
+                                || next.inverse != first.inverse
+                            {
+                                break;
+                            }
+                            run_buf.push(next.ch);
+                            next_c += 1;
+                        }
+                        layout.set_text(&run_buf);
+                        snapshot.save();
+                        snapshot.translate(&gtk::graphene::Point::new(x as f32, y as f32));
+                        snapshot.append_layout(&layout, &fg_rgb.to_rgba(1.0));
+                        snapshot.restore();
+                        c = next_c;
+                    } else {
+                        run_buf.clear();
+                        run_buf.push(first.ch);
+                        run_buf.push_str(&first.suffix);
+                        layout.set_text(&run_buf);
+                        snapshot.save();
+                        snapshot.translate(&gtk::graphene::Point::new(x as f32, y as f32));
+                        snapshot.append_layout(&layout, &fg_rgb.to_rgba(1.0));
+                        snapshot.restore();
+                        c += 1;
+                    }
+                }
+            }
+
+            if locked.cursor_visible && locked.scroll_offset == 0 && self.cursor_blink_visible.get()
+            {
+                let cur_col = locked.cursor_x.min(locked.cols - 1);
+                if cur_col >= h_off && cur_col - h_off < target_cols {
+                    let cx = (pad_x + (cur_col - h_off) as f64 * cell_w) as f32;
+                    let cy = (pad_y + locked.cursor_y.min(locked.rows - 1) as f64 * cell_h) as f32;
+                    let cursor_rgba = th.cursor_color.unwrap_or(th.fg).to_rgba(0.75);
+                    snapshot.append_color(
+                        &cursor_rgba,
+                        &cursor_rect(
+                            &th.cursor_shape,
+                            th.cursor_thickness,
+                            cx,
+                            cy,
+                            cell_w as f32,
+                            cell_h as f32,
+                        ),
+                    );
+                }
+            }
+        }
+    }
+}
+
+gtk::glib::wrapper! {
+    pub struct TerminalCanvas(ObjectSubclass<imp::TerminalCanvas>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl TerminalCanvas {
+    fn new() -> Self {
+        let canvas: Self = gtk::glib::Object::new();
+        canvas.imp().cursor_blink_visible.set(true);
+        canvas
+    }
+
+    fn reset_cursor_blink(&self) {
+        let imp = self.imp();
+        if let Some(source) = imp.cursor_blink_source.borrow_mut().take() {
+            source.remove();
+        }
+        imp.cursor_blink_visible.set(true);
+        self.queue_draw();
+
+        let Some(theme) = imp.theme.borrow().clone() else {
+            return;
+        };
+        let settings = self.settings();
+        let mode = theme.borrow().cursor_blinking.clone();
+        let timeout = settings.gtk_cursor_blink_timeout();
+        let active = self.has_focus()
+            && self.is_mapped()
+            && self
+                .root()
+                .and_downcast::<gtk::Window>()
+                .is_some_and(|window| window.is_active());
+        if !cursor_should_blink(
+            &mode,
+            settings.is_gtk_cursor_blink(),
+            settings.is_gtk_enable_animations(),
+            timeout,
+            active,
+        ) {
+            return;
+        }
+
+        let half_cycle =
+            Duration::from_millis((settings.gtk_cursor_blink_time().max(2) / 2) as u64);
+        let timeout = Duration::from_secs(timeout as u64);
+        let start = Instant::now();
+        let weak = self.downgrade();
+        let source = glib::timeout_add_local(half_cycle.min(timeout), move || {
+            let Some(area) = weak.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
+            let imp = area.imp();
+            let elapsed = start.elapsed();
+            if elapsed >= timeout || !area.has_focus() || !area.is_mapped() {
+                imp.cursor_blink_source.borrow_mut().take();
+                if !imp.cursor_blink_visible.replace(true) {
+                    area.queue_draw();
+                }
+                return glib::ControlFlow::Break;
+            }
+            let visible = cursor_blink_visible(elapsed, half_cycle);
+            if imp.cursor_blink_visible.replace(visible) != visible {
+                area.queue_draw();
+            }
+            glib::ControlFlow::Continue
+        });
+        *imp.cursor_blink_source.borrow_mut() = Some(source);
+    }
+
+    fn effective_theme(&self) -> Option<TerminalTheme> {
+        let imp = self.imp();
+        let theme = imp.theme.borrow();
+        let theme = theme.as_ref()?;
+        Some(
+            theme
+                .borrow()
+                .with_palette_override(imp.palette_override.borrow().as_deref()),
+        )
+    }
+}
+
+fn cursor_blink_visible(elapsed: Duration, half_cycle: Duration) -> bool {
+    (elapsed.as_millis() / half_cycle.as_millis()).is_multiple_of(2)
+}
+
+fn cursor_should_blink(
+    mode: &str,
+    system_blink: bool,
+    animations: bool,
+    timeout: i32,
+    active: bool,
+) -> bool {
+    let enabled = match mode {
+        "on" => true,
+        "off" => false,
+        _ => system_blink,
+    };
+    enabled && animations && timeout > 0 && active
+}
+
+fn cursor_rect(
+    shape: &str,
+    thickness: u32,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) -> gtk::graphene::Rect {
+    let thickness = thickness.clamp(1, 6) as f32;
+    match shape {
+        "beam" => gtk::graphene::Rect::new(x, y, thickness.min(width), height),
+        "underline" => {
+            let thickness = thickness.min(height);
+            gtk::graphene::Rect::new(x, y + height - thickness, width, thickness)
+        }
+        _ => gtk::graphene::Rect::new(x, y, width, height),
+    }
+}
+
+struct PreviewCache {
+    markup: String,
+    fallback: String,
+    labels: Vec<glib::WeakRef<gtk::Label>>,
+}
+
+impl PreviewCache {
+    fn new(fallback: &str) -> Self {
+        Self {
+            markup: String::new(),
+            fallback: glib::markup_escape_text(fallback).to_string(),
+            labels: Vec::new(),
+        }
+    }
+
+    fn display_markup(&self) -> &str {
+        if self.markup.is_empty() {
+            &self.fallback
+        } else {
+            &self.markup
+        }
+    }
+
+    fn publish(&mut self) {
+        let content = if self.markup.is_empty() {
+            &self.fallback
+        } else {
+            &self.markup
+        };
+        self.labels.retain(|weak| {
+            if let Some(label) = weak.upgrade() {
+                if label.label().as_str() != content {
+                    label.set_markup(content);
+                }
+                true
+            } else {
+                false
+            }
+        });
+    }
+}
+
+fn encode_key(keyval: gtk::gdk::Key, ctrl: bool, shift: bool, alt: bool) -> Option<Vec<u8>> {
+    use gtk::gdk::Key;
+    let seq: Option<&[u8]> = match keyval {
+        Key::Return | Key::KP_Enter => Some(b"\r"),
+        Key::BackSpace => Some(b"\x7f"),
+        Key::Tab => Some(b"\t"),
+        Key::ISO_Left_Tab => Some(b"\x1b[Z"),
+        Key::Escape => Some(b"\x1b"),
+        Key::Up => Some(b"\x1b[A"),
+        Key::Down => Some(b"\x1b[B"),
+        Key::Right => Some(b"\x1b[C"),
+        Key::Left => Some(b"\x1b[D"),
+        Key::Home => Some(b"\x1b[H"),
+        Key::End => Some(b"\x1b[F"),
+        Key::Page_Up => Some(b"\x1b[5~"),
+        Key::Page_Down => Some(b"\x1b[6~"),
+        Key::Insert => Some(b"\x1b[2~"),
+        Key::Delete => Some(b"\x1b[3~"),
+        Key::F1 => Some(b"\x1bOP"),
+        Key::F2 => Some(b"\x1bOQ"),
+        Key::F3 => Some(b"\x1bOR"),
+        Key::F4 => Some(b"\x1bOS"),
+        Key::F5 => Some(b"\x1b[15~"),
+        Key::F6 => Some(b"\x1b[17~"),
+        Key::F7 => Some(b"\x1b[18~"),
+        Key::F8 => Some(b"\x1b[19~"),
+        Key::F9 => Some(b"\x1b[20~"),
+        Key::F10 => Some(b"\x1b[21~"),
+        Key::F11 => Some(b"\x1b[23~"),
+        Key::F12 => Some(b"\x1b[24~"),
+        _ => None,
+    };
+    if let Some(bytes) = seq {
+        return Some(bytes.to_vec());
+    }
+
+    let _ = shift;
+    if let Some(ch) = keyval.to_unicode() {
+        let mut out = Vec::with_capacity(4);
+        if alt {
+            out.push(0x1b);
+        }
+        if ctrl {
+            let lower = ch.to_ascii_lowercase();
+            if lower.is_ascii_lowercase() {
+                out.push((lower as u8) - b'a' + 1);
+                return Some(out);
+            }
+        }
+        let mut buf = [0u8; 4];
+        out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+        return Some(out);
+    }
+    None
+}
+
+fn sync_scrollbars(
+    grid: &TerminalGrid,
+    hadj: &gtk::Adjustment,
+    hscroll: &gtk::Scrollbar,
+    vadj: &gtk::Adjustment,
+    vscroll: &gtk::Scrollbar,
+    syncing: &Cell<bool>,
+) {
+    syncing.set(true);
+    let max_h = grid.max_h_scroll();
+    hadj.set_lower(0.0);
+    hadj.set_upper(grid.cols as f64);
+    hadj.set_page_size(grid.viewport_cols as f64);
+    hadj.set_value(grid.h_scroll_offset as f64);
+    hscroll.set_visible(max_h > 0);
+
+    let sb_len = grid.scrollback.len();
+    vadj.set_lower(0.0);
+    vadj.set_upper((sb_len + grid.rows) as f64);
+    vadj.set_page_size(grid.rows as f64);
+    vadj.set_value(sb_len.saturating_sub(grid.scroll_offset) as f64);
+    vscroll.set_visible(sb_len > 0);
+    syncing.set(false);
+}
+
+fn point_to_cell(x: f64, y: f64, cell_w: f64, cell_h: f64) -> (usize, usize) {
+    let pad_x = 8.0;
+    let pad_y = 4.0;
+    let col = ((x - pad_x) / cell_w.max(1.0)).floor().max(0.0) as usize;
+    let row = ((y - pad_y) / cell_h.max(1.0)).floor().max(0.0) as usize;
+    (row, col)
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;

@@ -1,0 +1,23 @@
+[package]
+name = "waysole"
+version = "0.1.0"
+edition = "2024"
+authors = ["Eduardo Marques Santos"]
+description = "A Wayland-native terminal workspace"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/dukasn/waysole"
+homepage = "https://github.com/dukasn/waysole"
+readme = "README.md"
+keywords = ["terminal", "wayland", "gtk4", "libadwaita", "workspace"]
+categories = ["command-line-utilities", "gui"]
+
+[dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_10"] }
+adw = { package = "libadwaita", version = "0.9", features = ["v1_7"] }
+serde = { version = "1", features = ["derive"] }
+toml = "1.2"
+dirs = "6"
+portable-pty = "0.9"
+zstd = "0.13"
+unicode-segmentation = "1.12"
+

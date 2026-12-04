@@ -1,0 +1,122 @@
+use super::*;
+
+pub(super) fn show_shortcuts_dialog(window: &adw::ApplicationWindow) {
+    let dialog = adw::PreferencesDialog::new();
+    dialog.set_title("Keyboard Shortcuts");
+
+    let page = adw::PreferencesPage::new();
+    let sessions_group = adw::PreferencesGroup::builder()
+        .title("Sessions & Workspaces")
+        .build();
+    for (title, accel) in [
+        ("New Session", "Ctrl+Shift+T"),
+        ("Close Session", "Ctrl+Shift+W"),
+        ("Switch to Session 1–9", "Ctrl+1 … Ctrl+9"),
+        ("New Workspace", "Ctrl+Shift+G"),
+        ("Cycle Workspaces", "Ctrl+Alt+Left / Right"),
+        ("Workspace Overview", "Ctrl+Shift+O"),
+        ("Toggle Sidebar", "Ctrl+Shift+B"),
+    ] {
+        let row = adw::ActionRow::builder().title(title).build();
+        let badge = gtk::Label::new(Some(accel));
+        badge.add_css_class("dim-label");
+        badge.set_valign(gtk::Align::Center);
+        row.add_suffix(&badge);
+        sessions_group.add(&row);
+    }
+
+    let window_group = adw::PreferencesGroup::builder().title("Window").build();
+    for (title, accel) in [
+        ("Zoom In / Out / Reset", "Ctrl++ / Ctrl+- / Ctrl+0"),
+        ("Titlebar Overlay Mode", "Ctrl+Shift+H"),
+        ("Fullscreen", "F11"),
+        ("Preferences", "Ctrl+,"),
+        ("Keyboard Shortcuts", "Ctrl+?"),
+    ] {
+        let row = adw::ActionRow::builder().title(title).build();
+        let badge = gtk::Label::new(Some(accel));
+        badge.add_css_class("dim-label");
+        badge.set_valign(gtk::Align::Center);
+        row.add_suffix(&badge);
+        window_group.add(&row);
+    }
+
+    page.add(&sessions_group);
+    page.add(&window_group);
+    dialog.add(&page);
+    dialog.present(Some(window));
+}
+
+pub(super) fn apply_titlebar_overlay(
+    content_overlay: &gtk::Overlay,
+    toolbar: &adw::ToolbarView,
+    header: &adw::HeaderBar,
+    title: &adw::WindowTitle,
+    overlay: bool,
+) {
+    let header_is_overlaid = header.parent().as_ref() == Some(content_overlay.upcast_ref());
+    if overlay && !header_is_overlaid {
+        toolbar.remove(header);
+        content_overlay.add_overlay(header);
+    } else if !overlay && header_is_overlaid {
+        content_overlay.remove_overlay(header);
+        toolbar.add_top_bar(header);
+    }
+    toolbar.set_extend_content_to_top_edge(overlay);
+    title.set_visible(!overlay);
+    header.set_halign(if overlay {
+        gtk::Align::End
+    } else {
+        gtk::Align::Fill
+    });
+    header.set_valign(if overlay {
+        gtk::Align::Start
+    } else {
+        gtk::Align::Fill
+    });
+    if overlay {
+        header.add_css_class("overlay-header");
+    } else {
+        header.remove_css_class("overlay-header");
+    }
+}
+
+pub(super) fn make_copyable_path_row(
+    title: &str,
+    path: &str,
+    window: &adw::ApplicationWindow,
+    workspace: &WorkspaceController,
+) -> adw::ActionRow {
+    let row = adw::ActionRow::builder()
+        .title(title)
+        .subtitle(path)
+        .build();
+    let copy_btn = gtk::Button::from_icon_name("edit-copy-symbolic");
+    copy_btn.add_css_class("flat");
+    copy_btn.add_css_class("circular");
+    copy_btn.set_valign(gtk::Align::Center);
+    copy_btn.set_tooltip_text(Some("Copy path"));
+    let path_owned = path.to_string();
+    let window = window.clone();
+    let workspace = workspace.clone();
+    copy_btn.connect_clicked(move |_| {
+        window.clipboard().set_text(&path_owned);
+        workspace.show_toast("Path copied to clipboard");
+    });
+    row.add_suffix(&copy_btn);
+    row
+}
+
+pub(super) fn show_about_dialog(window: &adw::ApplicationWindow) {
+    make_about_dialog().present(Some(window));
+}
+
+pub(super) fn make_about_dialog() -> adw::AboutDialog {
+    adw::AboutDialog::builder()
+        .application_name("Waysole")
+        .application_icon(APP_ID)
+        .version(env!("CARGO_PKG_VERSION"))
+        .comments("A distraction-free, Wayland-native terminal workspace.")
+        .license_type(gtk::License::Gpl30)
+        .build()
+}
