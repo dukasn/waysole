@@ -198,9 +198,15 @@ pub(super) fn update_session_css(
         }}
 
         .terminal-content-overlay headerbar.overlay-header menubutton,
-        .terminal-content-overlay headerbar.overlay-header windowcontrols button {{
+        .terminal-content-overlay headerbar.overlay-header windowcontrols button,
+        .terminal-content-overlay button.overlay-sidebar-button {{
             background-color: color-mix(in srgb, {background} 72%, transparent);
             border-radius: 99px;
+        }}
+
+        .terminal-content-overlay:backdrop headerbar.overlay-header,
+        .terminal-content-overlay:backdrop button.overlay-sidebar-button {{
+            color: color-mix(in srgb, {foreground} 55%, transparent);
         }}
 
         .terminal-sidebar-pane {{
@@ -208,6 +214,10 @@ pub(super) fn update_session_css(
             color: {sidebar_foreground};
             border-right: 1px solid {sidebar_border};
             transition: background-color {SIDEBAR_TRANSITION_DURATION_MS}ms ease, color {SIDEBAR_TRANSITION_DURATION_MS}ms ease;
+        }}
+
+        .terminal-sidebar-pane:backdrop {{
+            color: color-mix(in srgb, {sidebar_foreground} 55%, transparent);
         }}
 
         headerbar.sidebar-rail-header {{
