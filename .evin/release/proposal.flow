@@ -54,7 +54,7 @@ tasks:
           stage: existing
           enabled: "${release:bump.changed}"
           message: |-
-            chore(release): ${release:bump.version}
+            chore(release): refresh package revisions
 
             Evin-Release-Kind: package
           push:
