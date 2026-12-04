@@ -296,8 +296,52 @@ pub(super) mod imp {
                         run_buf.push(first.ch);
                         run_buf.push_str(&first.suffix);
                         layout.set_text(&run_buf);
+                        let is_box_or_block = matches!(first.ch as u32, 0x2500..=0x259F);
+                        if is_box_or_block
+                            && first.suffix.is_empty()
+                            && draw_box_drawing_char(
+                                snapshot,
+                                first.ch,
+                                x,
+                                y,
+                                cell_w,
+                                cell_h,
+                                &fg_rgb.to_rgba(1.0),
+                            )
+                        {
+                            c += 1;
+                            continue;
+                        }
                         snapshot.save();
-                        snapshot.translate(&gtk::graphene::Point::new(x as f32, y as f32));
+                        if is_box_or_block {
+                            snapshot.translate(&gtk::graphene::Point::new(x as f32, y as f32));
+                        } else {
+                            let cell_span = if row.get(h_off + c + 1).is_some_and(|n| n.ch == '\0')
+                            {
+                                2.0
+                            } else {
+                                1.0
+                            };
+                            let box_w = cell_span * cell_w;
+                            let (ink_rect, _) = layout.pixel_extents();
+                            let ink_w = (ink_rect.width() as f64).max(1.0);
+                            let ink_h = (ink_rect.height() as f64).max(1.0);
+                            let scale = (box_w / ink_w).min(cell_h / ink_h).min(1.0);
+                            let draw_x =
+                                x + (box_w - ink_w * scale) / 2.0 - ink_rect.x() as f64 * scale;
+                            let draw_y = if scale < 0.999 {
+                                y + (cell_h - ink_h * scale) / 2.0 - ink_rect.y() as f64 * scale
+                            } else {
+                                y
+                            };
+                            snapshot.translate(&gtk::graphene::Point::new(
+                                draw_x as f32,
+                                draw_y as f32,
+                            ));
+                            if scale < 0.999 {
+                                snapshot.scale(scale as f32, scale as f32);
+                            }
+                        }
                         snapshot.append_layout(&layout, &fg_rgb.to_rgba(1.0));
                         snapshot.restore();
                         c += 1;
@@ -570,6 +614,132 @@ fn sync_scrollbars(
     vadj.set_value(sb_len.saturating_sub(grid.scroll_offset) as f64);
     vscroll.set_visible(sb_len > 0);
     syncing.set(false);
+}
+
+fn draw_box_drawing_char(
+    snapshot: &gtk::Snapshot,
+    ch: char,
+    x: f64,
+    y: f64,
+    cell_w: f64,
+    cell_h: f64,
+    color: &gtk::gdk::RGBA,
+) -> bool {
+    let stroke = (cell_w * 0.13).clamp(1.2, 2.2);
+    let half = stroke / 2.0;
+    let cx = x + cell_w / 2.0;
+    let cy = y + cell_h / 2.0;
+
+    let (up, down, left, right) = match ch {
+        '─' => (false, false, true, true),
+        '│' => (true, true, false, false),
+        '┌' => (false, true, false, true),
+        '┐' => (false, true, true, false),
+        '└' => (true, false, false, true),
+        '┘' => (true, false, true, false),
+        '├' => (true, true, false, true),
+        '┤' => (true, true, true, false),
+        '┬' => (false, true, true, true),
+        '┴' => (true, false, true, true),
+        '┼' => (true, true, true, true),
+        '╭' | '╮' | '╯' | '╰' => {
+            let bounds = gtk::graphene::Rect::new(x as f32, y as f32, cell_w as f32, cell_h as f32);
+            let ctx = snapshot.append_cairo(&bounds);
+            ctx.set_source_rgba(
+                color.red() as f64,
+                color.green() as f64,
+                color.blue() as f64,
+                color.alpha() as f64,
+            );
+            ctx.set_line_width(stroke);
+            let r = (cell_w.min(cell_h) * 0.45).min(4.5);
+            match ch {
+                '╭' => {
+                    ctx.move_to(cx, y + cell_h);
+                    ctx.line_to(cx, cy + r);
+                    ctx.arc(
+                        cx + r,
+                        cy + r,
+                        r,
+                        std::f64::consts::PI,
+                        1.5 * std::f64::consts::PI,
+                    );
+                    ctx.line_to(x + cell_w, cy);
+                }
+                '╮' => {
+                    ctx.move_to(x, cy);
+                    ctx.line_to(cx - r, cy);
+                    ctx.arc(
+                        cx - r,
+                        cy + r,
+                        r,
+                        1.5 * std::f64::consts::PI,
+                        2.0 * std::f64::consts::PI,
+                    );
+                    ctx.line_to(cx, y + cell_h);
+                }
+                '╯' => {
+                    ctx.move_to(cx, y);
+                    ctx.line_to(cx, cy - r);
+                    ctx.arc(cx - r, cy - r, r, 0.0, 0.5 * std::f64::consts::PI);
+                    ctx.line_to(x, cy);
+                }
+                '╰' => {
+                    ctx.move_to(cx, y);
+                    ctx.line_to(cx, cy - r);
+                    ctx.arc_negative(
+                        cx + r,
+                        cy - r,
+                        r,
+                        std::f64::consts::PI,
+                        0.5 * std::f64::consts::PI,
+                    );
+                    ctx.line_to(x + cell_w, cy);
+                }
+                _ => unreachable!(),
+            }
+            let _ = ctx.stroke();
+            return true;
+        }
+        _ => return false,
+    };
+
+    if up {
+        let h = if down { cell_h } else { cell_h / 2.0 + half };
+        snapshot.append_color(
+            color,
+            &gtk::graphene::Rect::new((cx - half) as f32, y as f32, stroke as f32, h as f32),
+        );
+    } else if down {
+        snapshot.append_color(
+            color,
+            &gtk::graphene::Rect::new(
+                (cx - half) as f32,
+                (cy - half) as f32,
+                stroke as f32,
+                (cell_h / 2.0 + half) as f32,
+            ),
+        );
+    }
+
+    if left {
+        let w = if right { cell_w } else { cell_w / 2.0 + half };
+        snapshot.append_color(
+            color,
+            &gtk::graphene::Rect::new(x as f32, (cy - half) as f32, w as f32, stroke as f32),
+        );
+    } else if right {
+        snapshot.append_color(
+            color,
+            &gtk::graphene::Rect::new(
+                (cx - half) as f32,
+                (cy - half) as f32,
+                (cell_w / 2.0 + half) as f32,
+                stroke as f32,
+            ),
+        );
+    }
+    true
 }
 
 fn point_to_cell(x: f64, y: f64, cell_w: f64, cell_h: f64) -> (usize, usize) {
