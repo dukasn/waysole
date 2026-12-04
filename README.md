@@ -1,17 +1,19 @@
-# Waysole
-
-Waysole is a fast, local-first Wayland terminal workspace built with Rust, GTK4, and libadwaita.
+<div align="center">
+  <img src="artwork/waysole-osc11.svg" width="128" alt="Waysole logo">
+  <h1>Waysole</h1>
+  <p>A fast, local-first Wayland terminal workspace built with Rust, GTK4, and libadwaita.</p>
+</div>
 
 ![Waysole compact sidebar and Titlebar Overlay Mode](assets/waysole-compact-overlay.png)
 
 ## Why Waysole?
 
-- **Workspaces & Dual Sidebar Modes**: Group terminal sessions by project or task, and switch seamlessly between an expanded session list and a compact icon rail (`Ctrl+Shift+B`).
-- **Workspace Overview**: Press `Ctrl+Shift+O` to see live, palette-colored previews of your active sessions and drag cards between workspaces.
-- **Pinned Sessions**: Drag any session into the pinned area to keep your most-used shells one click away.
-- **Titlebar Overlay Mode**: Press `Ctrl+Shift+H` to extend the terminal all the way to the top edge of the window with floating window controls.
-- **Independent Terminal Palettes**: Pick from built-in dark and light palettes—including Solarized Dark/Light, [Catppuccin Latte](https://github.com/catppuccin/alacritty), [Gruvbox Light](https://github.com/morhetz/gruvbox-contrib), and [Tokyo Night Day](https://github.com/folke/tokyonight.nvim)—globally or per session, independent of your desktop's light or dark theme.
-- **Built for Everyday Work**: Custom Rust VT/PTY engine, virtualized scrollback with optional zstd-compressed session restoration, customizable cursor shapes and blinking, desktop bell alerts, drag/double/triple-click selection, and full IME input support.
+- **Workspaces & Dual Sidebars** — Switch between an expanded session list and a compact icon rail (`Ctrl+Shift+B`).
+- **Workspace Overview** — Live, palette-colored session previews with drag-and-drop across workspaces (`Ctrl+Shift+O`).
+- **Pinned Sessions** — Drag sessions into the pinned area for one-click access.
+- **Titlebar Overlay Mode** — Full-height terminal viewport with floating window controls (`Ctrl+Shift+H`).
+- **Per-Session Palettes** — Built-in light and dark themes (Solarized, [Catppuccin Latte](https://github.com/catppuccin/alacritty), [Gruvbox Light](https://github.com/morhetz/gruvbox-contrib), [Tokyo Night Day](https://github.com/folke/tokyonight.nvim)) independent of your desktop theme.
+- **Fast & Local-First** — Custom Rust VT/PTY engine, virtualized scrollback, optional session restore, customizable cursors, and IME support.
 
 ## Showcase
 
