@@ -373,6 +373,7 @@ mod preview_tests {
             cursor_thickness: 2,
             wrap_on_resize: true,
             max_scrollback: 1000,
+            scroll_past_end: false,
         }
     }
 

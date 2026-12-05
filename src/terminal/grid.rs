@@ -59,6 +59,8 @@ pub struct TerminalGrid {
     pub scrollback: VecDeque<(Vec<Cell>, bool)>,
     pub max_scrollback: usize,
     pub scroll_offset: usize,
+    pub scroll_past_end: usize,
+    pub allow_scroll_past_end: bool,
     pub h_scroll_offset: usize,
     pub selection: Option<((usize, usize), (usize, usize))>,
     pub cursor_x: usize,
@@ -90,6 +92,8 @@ impl TerminalGrid {
             scrollback: VecDeque::with_capacity(256),
             max_scrollback: DEFAULT_SCROLLBACK,
             scroll_offset: 0,
+            scroll_past_end: 0,
+            allow_scroll_past_end: false,
             h_scroll_offset: 0,
             selection: None,
             cursor_x: 0,
@@ -116,6 +120,15 @@ impl TerminalGrid {
             self.scrollback.pop_front();
         }
         self.scroll_offset = self.scroll_offset.min(self.scrollback.len());
+    }
+
+    pub fn set_scroll_past_end(&mut self, enabled: bool) {
+        self.allow_scroll_past_end = enabled;
+        if !enabled {
+            self.scroll_past_end = 0;
+        } else {
+            self.scroll_past_end = self.scroll_past_end.min(self.rows.saturating_sub(1));
+        }
     }
 
     pub fn max_h_scroll(&self) -> usize {
@@ -162,6 +175,7 @@ impl TerminalGrid {
             self.scroll_top = 0;
             self.scroll_bottom = new_rows - 1;
             self.scroll_offset = 0;
+            self.scroll_past_end = 0;
             self.h_scroll_offset = self.h_scroll_offset.min(self.max_h_scroll());
             return;
         }
@@ -295,5 +309,6 @@ impl TerminalGrid {
         self.scroll_top = 0;
         self.scroll_bottom = new_rows - 1;
         self.scroll_offset = 0;
+        self.scroll_past_end = 0;
     }
 }

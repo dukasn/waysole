@@ -28,6 +28,7 @@ pub struct AppConfig {
     pub restore_on_startup: bool,
     pub restore_scrollback: bool,
     pub scrollback_lines: usize,
+    pub scroll_past_end: bool,
     pub window_width: i32,
     pub window_height: i32,
 }
@@ -57,6 +58,7 @@ impl Default for AppConfig {
             restore_on_startup: true,
             restore_scrollback: true,
             scrollback_lines: 10_000,
+            scroll_past_end: false,
             window_width: 1100,
             window_height: 720,
         }

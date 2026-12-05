@@ -226,6 +226,7 @@ impl TerminalGrid {
         self.cursor_x = 0;
         self.cursor_y = 0;
         self.scroll_offset = 0;
+        self.scroll_past_end = 0;
         self.h_scroll_offset = 0;
         self.selection = None;
     }

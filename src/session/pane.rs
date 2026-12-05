@@ -132,9 +132,11 @@ impl TerminalSessionPane {
                     return;
                 }
                 if let Ok(mut locked) = grid.lock() {
-                    let max_sb = locked.scrollback.len();
-                    let val = adj.value().round().clamp(0.0, max_sb as f64) as usize;
-                    locked.scroll_offset = max_sb.saturating_sub(val);
+                    let max_sb = locked.scrollback.len() as i32;
+                    let val = adj.value().round() as i32;
+                    let relative = val - max_sb;
+                    locked.scroll_offset = relative.saturating_neg().max(0) as usize;
+                    locked.scroll_past_end = relative.max(0) as usize;
                 }
                 area_ref.queue_draw();
             });
@@ -233,6 +235,7 @@ impl TerminalSessionPane {
             let vadj = vadj.clone();
             let vscroll = vscroll.clone();
             let syncing_scroll = syncing_scroll.clone();
+            let scroll_remainder = Rc::new(Cell::new(0.0_f64));
             scroll.connect_scroll(move |ctrl, dx, dy| {
                 let shift = ctrl
                     .current_event_state()
@@ -243,8 +246,12 @@ impl TerminalSessionPane {
                         locked.scroll_horizontal(h_delta);
                     } else {
                         if dy.abs() > 0.0 {
-                            let delta = if dy < 0.0 { 3 } else { -3 };
-                            locked.scroll_view(delta);
+                            let accumulated = scroll_remainder.get() - dy;
+                            let delta = accumulated.trunc() as i32;
+                            scroll_remainder.set(accumulated - delta as f64);
+                            if delta != 0 {
+                                locked.scroll_view(delta);
+                            }
                         }
 
                         if dx.abs() > 0.0 {

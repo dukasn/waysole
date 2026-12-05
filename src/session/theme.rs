@@ -38,6 +38,7 @@ pub struct TerminalTheme {
     pub cursor_thickness: u32,
     pub wrap_on_resize: bool,
     pub max_scrollback: usize,
+    pub scroll_past_end: bool,
 }
 
 impl TerminalTheme {

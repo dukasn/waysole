@@ -153,6 +153,12 @@ pub(super) mod imp {
             if locked.max_scrollback != th.max_scrollback {
                 locked.set_max_scrollback(th.max_scrollback);
             }
+            if locked.allow_scroll_past_end != th.scroll_past_end {
+                locked.set_scroll_past_end(th.scroll_past_end);
+                if let Some(cb) = self.on_resize.borrow().as_ref() {
+                    cb(&locked);
+                }
+            }
             if locked.viewport_cols != target_cols || locked.rows != target_rows {
                 locked.resize(target_cols, target_rows, th.wrap_on_resize);
                 if let Some(cb) = self.on_resize.borrow().as_ref() {
@@ -349,24 +355,33 @@ pub(super) mod imp {
                 }
             }
 
-            if locked.cursor_visible && locked.scroll_offset == 0 && self.cursor_blink_visible.get()
+            let cursor_view_row = locked.cursor_y as isize - locked.scroll_past_end as isize;
+            if locked.cursor_visible
+                && locked.scroll_offset == 0
+                && cursor_view_row >= 0
+                && (cursor_view_row as usize) < visible_rows
+                && self.cursor_blink_visible.get()
             {
                 let cur_col = locked.cursor_x.min(locked.cols - 1);
                 if cur_col >= h_off && cur_col - h_off < target_cols {
                     let cx = (pad_x + (cur_col - h_off) as f64 * cell_w) as f32;
-                    let cy = (pad_y + locked.cursor_y.min(locked.rows - 1) as f64 * cell_h) as f32;
-                    let cursor_rgba = th.cursor_color.unwrap_or(th.fg).to_rgba(0.75);
-                    snapshot.append_color(
-                        &cursor_rgba,
-                        &cursor_rect(
-                            &th.cursor_shape,
-                            th.cursor_thickness,
-                            cx,
-                            cy,
-                            cell_w as f32,
-                            cell_h as f32,
-                        ),
+                    let cy = (pad_y + cursor_view_row as f64 * cell_h) as f32;
+                    let color = th.cursor_color.unwrap_or(th.fg);
+                    let rect = cursor_rect(
+                        &th.cursor_shape,
+                        th.cursor_thickness,
+                        cx,
+                        cy,
+                        cell_w as f32,
+                        cell_h as f32,
                     );
+                    if obj.has_focus() {
+                        snapshot.append_color(&color.to_rgba(0.85), &rect);
+                    } else if th.cursor_shape != "block" {
+                        snapshot.append_color(&color.to_rgba(0.5), &rect);
+                    } else {
+                        append_cursor_outline(snapshot, &rect, &color.to_rgba(0.8));
+                    }
                 }
             }
         }
@@ -493,6 +508,31 @@ fn cursor_rect(
     }
 }
 
+fn append_cursor_outline(
+    snapshot: &gtk::Snapshot,
+    rect: &gtk::graphene::Rect,
+    color: &gtk::gdk::RGBA,
+) {
+    let edge = 1.5_f32.min(rect.width()).min(rect.height());
+    let x = rect.x();
+    let y = rect.y();
+    let width = rect.width();
+    let height = rect.height();
+    for border in [
+        gtk::graphene::Rect::new(x, y, width, edge),
+        gtk::graphene::Rect::new(x, y + height - edge, width, edge),
+        gtk::graphene::Rect::new(x, y + edge, edge, (height - edge * 2.0).max(0.0)),
+        gtk::graphene::Rect::new(
+            x + width - edge,
+            y + edge,
+            edge,
+            (height - edge * 2.0).max(0.0),
+        ),
+    ] {
+        snapshot.append_color(color, &border);
+    }
+}
+
 struct PreviewCache {
     markup: String,
     fallback: String,
@@ -608,11 +648,16 @@ fn sync_scrollbars(
     hscroll.set_visible(max_h > 0);
 
     let sb_len = grid.scrollback.len();
+    let past_end = if grid.allow_scroll_past_end {
+        grid.rows.saturating_sub(1)
+    } else {
+        0
+    };
     vadj.set_lower(0.0);
-    vadj.set_upper((sb_len + grid.rows) as f64);
+    vadj.set_upper((sb_len + past_end + grid.rows) as f64);
     vadj.set_page_size(grid.rows as f64);
-    vadj.set_value(sb_len.saturating_sub(grid.scroll_offset) as f64);
-    vscroll.set_visible(sb_len > 0);
+    vadj.set_value((sb_len + grid.scroll_past_end).saturating_sub(grid.scroll_offset) as f64);
+    vscroll.set_visible(sb_len > 0 || past_end > 0);
     syncing.set(false);
 }
 

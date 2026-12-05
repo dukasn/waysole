@@ -59,6 +59,7 @@ mod context_menu_tests {
                 cursor_thickness: 2,
                 wrap_on_resize: true,
                 max_scrollback: 1000,
+                scroll_past_end: false,
             })),
             default_cwd: Rc::new(RefCell::new("/tmp".to_string())),
             restore_on_startup: false,

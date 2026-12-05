@@ -21,6 +21,7 @@ pub(super) fn build_terminal_theme(config: &AppConfig) -> TerminalTheme {
         cursor_thickness: config.cursor_thickness.clamp(1, 6),
         wrap_on_resize: config.wrap_on_resize,
         max_scrollback: config.scrollback_lines,
+        scroll_past_end: config.scroll_past_end,
     }
 }
 

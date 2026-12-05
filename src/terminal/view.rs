@@ -5,9 +5,16 @@ impl TerminalGrid {
         if self.alt_screen.is_some() {
             return;
         }
-        let max_offset = self.scrollback.len();
-        let next = (self.scroll_offset as i32 + delta).clamp(0, max_offset as i32) as usize;
-        self.scroll_offset = next;
+        let max_offset = self.scrollback.len() as i32;
+        let max_past_end = if self.allow_scroll_past_end {
+            self.rows.saturating_sub(1) as i32
+        } else {
+            0
+        };
+        let current = self.scroll_offset as i32 - self.scroll_past_end as i32;
+        let next = (current + delta).clamp(-max_past_end, max_offset);
+        self.scroll_offset = next.max(0) as usize;
+        self.scroll_past_end = next.saturating_neg() as usize;
     }
 
     pub fn view_abs_line(&self, view_row: usize) -> usize {
@@ -16,7 +23,7 @@ impl TerminalGrid {
         } else {
             self.scrollback.len()
         };
-        let top_line = sb_len.saturating_sub(self.scroll_offset);
+        let top_line = sb_len + self.scroll_past_end - self.scroll_offset;
         top_line + view_row
     }
 
@@ -161,6 +168,8 @@ impl TerminalGrid {
             let (ref row, w) = self.scrollback[abs_line];
             let len = row.len().min(self.cols);
             (&row[..len], w)
+        } else if abs_line >= sb_len + self.rows {
+            (&[], false)
         } else {
             let screen_row = (abs_line - sb_len).min(self.rows - 1);
             let start = screen_row * self.cols;
@@ -175,12 +184,14 @@ impl TerminalGrid {
         } else {
             self.scrollback.len()
         };
-        let top_line = sb_len.saturating_sub(self.scroll_offset);
+        let top_line = sb_len + self.scroll_past_end - self.scroll_offset;
         let abs_line = top_line + view_row;
         if abs_line < sb_len {
             let (ref row, _) = self.scrollback[abs_line];
             let len = row.len().min(self.cols);
             &row[..len]
+        } else if abs_line >= sb_len + self.rows {
+            &[]
         } else {
             let screen_row = (abs_line - sb_len).min(self.rows - 1);
             let start = screen_row * self.cols;

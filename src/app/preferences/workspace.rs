@@ -77,8 +77,26 @@ pub(super) fn build_workspace_page(
         });
     }
 
+    let scroll_past_end_row = adw::SwitchRow::builder()
+        .title("Scroll Past the End")
+        .subtitle("Leave blank space below the latest terminal output while scrolling")
+        .active(config_store.data.borrow().scroll_past_end)
+        .build();
+    {
+        let config_store = config_store.clone();
+        let terminal_theme = terminal_theme.clone();
+        let workspace = workspace.clone();
+        scroll_past_end_row.connect_active_notify(move |row| {
+            let active = row.is_active();
+            config_store.update(|cfg| cfg.scroll_past_end = active);
+            *terminal_theme.borrow_mut() = build_terminal_theme(&config_store.data.borrow());
+            workspace.refresh_terminal_views();
+        });
+    }
+
     defaults_group.add(&cwd_row);
     defaults_group.add(&scrollback_row);
+    defaults_group.add(&scroll_past_end_row);
     defaults_group.add(&restore_row);
     defaults_group.add(&restore_output_row);
     workspace_page.add(&defaults_group);
