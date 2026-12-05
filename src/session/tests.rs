@@ -500,6 +500,124 @@ mod preview_tests {
 
     #[test]
     #[ignore = "requires a graphical display"]
+    fn vertical_adjustment_tracks_the_grid_without_resetting_history_position() {
+        gtk::init().expect("GTK initialization failed");
+        adw::init().expect("libadwaita initialization failed");
+        let mut terminal_theme = theme();
+        terminal_theme.scroll_past_end = true;
+        let pane = TerminalSessionPane::new(
+            "/tmp",
+            Rc::new(RefCell::new(terminal_theme)),
+            |_| {},
+            |_, _| {},
+        );
+        let window = gtk::Window::new();
+        window.set_default_size(700, 500);
+        window.set_child(Some(&pane.root));
+        window.present();
+        let context = gtk::glib::MainContext::default();
+        while context.pending() {
+            context.iteration(false);
+        }
+
+        let history_len = {
+            let mut grid = pane.grid.lock().expect("terminal grid lock poisoned");
+            grid.set_scroll_past_end(true);
+            let mut parser = crate::terminal::VtParser::new();
+            for index in 0..150 {
+                parser.feed(
+                    format!("line {index:04}\r\n").as_bytes(),
+                    &mut grid,
+                    &mut Vec::new(),
+                );
+            }
+            sync_scrollbars(
+                &grid,
+                &pane.hadj,
+                &pane.hscroll,
+                &pane.vadj,
+                &pane.vscroll,
+                &pane.syncing_scroll,
+            );
+            grid.scrollback.len()
+        };
+        assert_eq!(pane.vadj.value(), history_len as f64);
+
+        for value in [history_len - 50, history_len - 100, 0] {
+            pane.vadj.set_value(value as f64);
+            let grid = pane.grid.lock().expect("terminal grid lock poisoned");
+            assert_eq!(grid.viewport_top(), value);
+            sync_scrollbars(
+                &grid,
+                &pane.hadj,
+                &pane.hscroll,
+                &pane.vadj,
+                &pane.vscroll,
+                &pane.syncing_scroll,
+            );
+            assert_eq!(pane.vadj.value(), value as f64);
+        }
+
+        pane.vadj.set_value((history_len - 100) as f64);
+        {
+            let mut grid = pane.grid.lock().expect("terminal grid lock poisoned");
+            crate::terminal::VtParser::new().feed(b"new output\r\n", &mut grid, &mut Vec::new());
+            assert_eq!(grid.viewport_top(), history_len - 100);
+            sync_scrollbars(
+                &grid,
+                &pane.hadj,
+                &pane.hscroll,
+                &pane.vadj,
+                &pane.vscroll,
+                &pane.syncing_scroll,
+            );
+        }
+        assert_eq!(pane.vadj.value(), (history_len - 100) as f64);
+
+        let history_len = pane
+            .grid
+            .lock()
+            .expect("terminal grid lock poisoned")
+            .scrollback
+            .len();
+        pane.vadj.set_value(history_len as f64);
+        let controllers = pane.area.observe_controllers();
+        let scroll = (0..controllers.n_items())
+            .filter_map(|index| controllers.item(index))
+            .find_map(|controller| controller.downcast::<gtk::EventControllerScroll>().ok())
+            .expect("terminal canvas should have a scroll controller");
+        let handled: bool = scroll.emit_by_name("scroll", &[&0.0_f64, &-100.0_f64]);
+        assert!(handled);
+        let grid = pane.grid.lock().expect("terminal grid lock poisoned");
+        assert!(grid.viewport_top() < history_len);
+        assert_eq!(pane.vadj.value(), grid.viewport_top() as f64);
+        let scrolled_top = grid.viewport_top();
+        drop(grid);
+        pane.area.queue_draw();
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        while std::time::Instant::now() < until {
+            while context.pending() {
+                context.iteration(false);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(
+            pane.grid
+                .lock()
+                .expect("terminal grid lock poisoned")
+                .viewport_top(),
+            scrolled_top
+        );
+
+        pane.vadj.set_value(f64::MAX);
+        let grid = pane.grid.lock().expect("terminal grid lock poisoned");
+        assert_eq!(grid.viewport_top(), grid.max_viewport_top());
+        drop(grid);
+        window.close();
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
     fn terminal_resize_allocates_scrollbars_before_snapshot() {
         gtk::init().expect("GTK initialization failed");
         adw::init().expect("libadwaita initialization failed");

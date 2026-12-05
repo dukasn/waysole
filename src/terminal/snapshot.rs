@@ -217,6 +217,7 @@ impl TerminalGrid {
         }
         self.cursor_x = 0;
         self.cursor_y = screen_rows_used.min(self.rows - 1);
+        self.set_viewport_top(self.scrollback.len());
     }
 }
 

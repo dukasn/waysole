@@ -58,8 +58,8 @@ pub struct TerminalGrid {
     pub row_wrapped: Vec<bool>,
     pub scrollback: VecDeque<(Vec<Cell>, bool)>,
     pub max_scrollback: usize,
-    pub scroll_offset: usize,
-    pub scroll_past_end: usize,
+    /// Top visible row: 0 is the oldest history row, history length is the live screen.
+    pub(super) viewport_top: usize,
     pub allow_scroll_past_end: bool,
     pub h_scroll_offset: usize,
     pub selection: Option<((usize, usize), (usize, usize))>,
@@ -91,8 +91,7 @@ impl TerminalGrid {
             row_wrapped: vec![false; rows],
             scrollback: VecDeque::with_capacity(256),
             max_scrollback: DEFAULT_SCROLLBACK,
-            scroll_offset: 0,
-            scroll_past_end: 0,
+            viewport_top: 0,
             allow_scroll_past_end: false,
             h_scroll_offset: 0,
             selection: None,
@@ -115,20 +114,24 @@ impl TerminalGrid {
 
     pub fn set_max_scrollback(&mut self, max: usize) {
         let clamped = max.clamp(500, 50_000);
+        let previous_len = self.scrollback.len();
+        let was_following_output = self.viewport_top == previous_len;
         self.max_scrollback = clamped;
         while self.scrollback.len() > clamped {
             self.scrollback.pop_front();
         }
-        self.scroll_offset = self.scroll_offset.min(self.scrollback.len());
+        let removed = previous_len - self.scrollback.len();
+        self.viewport_top = if was_following_output {
+            self.scrollback.len()
+        } else {
+            self.viewport_top.saturating_sub(removed)
+        };
+        self.set_viewport_top(self.viewport_top);
     }
 
     pub fn set_scroll_past_end(&mut self, enabled: bool) {
         self.allow_scroll_past_end = enabled;
-        if !enabled {
-            self.scroll_past_end = 0;
-        } else {
-            self.scroll_past_end = self.scroll_past_end.min(self.rows.saturating_sub(1));
-        }
+        self.set_viewport_top(self.viewport_top);
     }
 
     pub fn max_h_scroll(&self) -> usize {
@@ -147,6 +150,7 @@ impl TerminalGrid {
         self.viewport_cols = new_cols;
 
         if self.alt_screen.is_some() || !reflow {
+            let was_following_output = self.viewport_top == self.scrollback.len();
             let target_cols = if reflow {
                 new_cols
             } else {
@@ -174,8 +178,10 @@ impl TerminalGrid {
             self.cursor_y = self.cursor_y.min(new_rows - 1);
             self.scroll_top = 0;
             self.scroll_bottom = new_rows - 1;
-            self.scroll_offset = 0;
-            self.scroll_past_end = 0;
+            if was_following_output {
+                self.viewport_top = self.scrollback.len();
+            }
+            self.set_viewport_top(self.viewport_top);
             self.h_scroll_offset = self.h_scroll_offset.min(self.max_h_scroll());
             return;
         }
@@ -218,6 +224,10 @@ impl TerminalGrid {
         let mut prev_wrapped = false;
 
         let sb_len = self.scrollback.len();
+        let previous_view_top = self.viewport_top();
+        let was_following_output = previous_view_top == sb_len;
+        let previous_past_end = previous_view_top.saturating_sub(sb_len);
+        let mut view_anchor = None;
         let total_rows = sb_len + last_screen_row + 1;
         for idx in 0..total_rows {
             let (row_slice, wrapped, is_cursor_row) = if idx < sb_len {
@@ -241,6 +251,10 @@ impl TerminalGrid {
                 logical_lines.push((std::mem::take(&mut cur_cells), cur_cursor.take()));
             }
 
+            if idx == previous_view_top && previous_view_top < sb_len {
+                view_anchor = Some((logical_lines.len(), cur_cells.len()));
+            }
+
             if is_cursor_row {
                 cur_cursor = Some(cur_cells.len() + self.cursor_x.min(self.cols - 1));
             }
@@ -256,7 +270,14 @@ impl TerminalGrid {
 
         let mut physical: Vec<(Vec<Cell>, bool)> = Vec::new();
         let mut new_cursor = (0usize, 0usize);
-        for (line, cursor_col) in logical_lines {
+        let mut reflowed_view_top = None;
+        for (line_index, (line, cursor_col)) in logical_lines.into_iter().enumerate() {
+            if let Some((anchor_line, anchor_col)) = view_anchor
+                && line_index == anchor_line
+            {
+                let last_chunk = line.len().saturating_sub(1) / new_cols;
+                reflowed_view_top = Some(physical.len() + (anchor_col / new_cols).min(last_chunk));
+            }
             if line.is_empty() {
                 if cursor_col.is_some() {
                     new_cursor = (0, physical.len());
@@ -308,7 +329,15 @@ impl TerminalGrid {
         self.cursor_y = new_cursor.1.saturating_sub(overflow).min(new_rows - 1);
         self.scroll_top = 0;
         self.scroll_bottom = new_rows - 1;
-        self.scroll_offset = 0;
-        self.scroll_past_end = 0;
+        self.viewport_top = if was_following_output {
+            self.scrollback.len()
+        } else if previous_past_end > 0 {
+            self.scrollback.len().saturating_add(previous_past_end)
+        } else {
+            reflowed_view_top
+                .unwrap_or_default()
+                .saturating_sub(sb_skip)
+        };
+        self.set_viewport_top(self.viewport_top);
     }
 }

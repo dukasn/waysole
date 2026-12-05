@@ -142,11 +142,12 @@ impl TerminalSessionPane {
                     return;
                 }
                 if let Ok(mut locked) = grid.lock() {
-                    let max_sb = locked.scrollback.len() as i32;
-                    let val = adj.value().round() as i32;
-                    let relative = val - max_sb;
-                    locked.scroll_offset = relative.saturating_neg().max(0) as usize;
-                    locked.scroll_past_end = relative.max(0) as usize;
+                    let value = adj
+                        .value()
+                        .round()
+                        .clamp(0.0, locked.max_viewport_top() as f64)
+                        as usize;
+                    locked.set_viewport_top(value);
                 }
                 area_ref.queue_draw();
             });
@@ -246,17 +247,32 @@ impl TerminalSessionPane {
             let vscroll = vscroll.clone();
             let syncing_scroll = syncing_scroll.clone();
             let scroll_remainder = Rc::new(Cell::new(0.0_f64));
+            let horizontal_scroll_remainder = Rc::new(Cell::new(0.0_f64));
             scroll.connect_scroll(move |ctrl, dx, dy| {
+                let (cell_w, cell_h) = area_ref.imp().cell_metrics.get();
+                let (dx_cells, dy_cells, dy_rows) = match ctrl.unit() {
+                    gtk::gdk::ScrollUnit::Wheel => (dx * 4.0, dy * 4.0, dy * 3.0),
+                    gtk::gdk::ScrollUnit::Surface => (
+                        dx / cell_w.max(1.0),
+                        dy / cell_w.max(1.0),
+                        dy / cell_h.max(1.0),
+                    ),
+                    _ => (dx, dy, dy),
+                };
                 let shift = ctrl
                     .current_event_state()
                     .contains(gtk::gdk::ModifierType::SHIFT_MASK);
                 if let Ok(mut locked) = grid.lock() {
                     if shift && dy.abs() > 0.0 && dx == 0.0 {
-                        let h_delta = if dy > 0.0 { 4 } else { -4 };
-                        locked.scroll_horizontal(h_delta);
+                        let h_delta = horizontal_scroll_remainder.get() + dy_cells;
+                        let whole_delta = h_delta.trunc() as i32;
+                        horizontal_scroll_remainder.set(h_delta - whole_delta as f64);
+                        if whole_delta != 0 {
+                            locked.scroll_horizontal(whole_delta);
+                        }
                     } else {
                         if dy.abs() > 0.0 {
-                            let accumulated = scroll_remainder.get() - dy;
+                            let accumulated = scroll_remainder.get() - dy_rows;
                             let delta = accumulated.trunc() as i32;
                             scroll_remainder.set(accumulated - delta as f64);
                             if delta != 0 {
@@ -265,8 +281,12 @@ impl TerminalSessionPane {
                         }
 
                         if dx.abs() > 0.0 {
-                            let h_delta = if dx > 0.0 { 4 } else { -4 };
-                            locked.scroll_horizontal(h_delta);
+                            let h_delta = horizontal_scroll_remainder.get() + dx_cells;
+                            let whole_delta = h_delta.trunc() as i32;
+                            horizontal_scroll_remainder.set(h_delta - whole_delta as f64);
+                            if whole_delta != 0 {
+                                locked.scroll_horizontal(whole_delta);
+                            }
                         }
                     }
                     sync_scrollbars(&locked, &hadj, &hscroll, &vadj, &vscroll, &syncing_scroll);

@@ -1,30 +1,56 @@
 use super::grid::{Cell, TerminalGrid};
 
 impl TerminalGrid {
+    pub fn visible_history_len(&self) -> usize {
+        if self.alt_screen.is_some() {
+            0
+        } else {
+            self.scrollback.len()
+        }
+    }
+
+    /// The last valid top row, including optional blank space below the live screen.
+    pub fn max_viewport_top(&self) -> usize {
+        if self.alt_screen.is_some() {
+            return 0;
+        }
+        let past_end = if self.allow_scroll_past_end {
+            self.rows.saturating_sub(1)
+        } else {
+            0
+        };
+        self.scrollback.len().saturating_add(past_end)
+    }
+
+    pub fn viewport_top(&self) -> usize {
+        self.viewport_top.min(self.max_viewport_top())
+    }
+
+    pub fn set_viewport_top(&mut self, top: usize) {
+        self.viewport_top = top.min(self.max_viewport_top());
+    }
+
+    pub fn past_end_rows(&self) -> usize {
+        self.viewport_top()
+            .saturating_sub(self.visible_history_len())
+    }
+
+    /// Move the viewport by terminal rows. Positive deltas move toward older output.
     pub fn scroll_view(&mut self, delta: i32) {
         if self.alt_screen.is_some() {
             return;
         }
-        let max_offset = self.scrollback.len() as i32;
-        let max_past_end = if self.allow_scroll_past_end {
-            self.rows.saturating_sub(1) as i32
+        let top = self.viewport_top();
+        let next = if delta >= 0 {
+            top.saturating_sub(delta as usize)
         } else {
-            0
+            top.saturating_add(delta.unsigned_abs() as usize)
         };
-        let current = self.scroll_offset as i32 - self.scroll_past_end as i32;
-        let next = (current + delta).clamp(-max_past_end, max_offset);
-        self.scroll_offset = next.max(0) as usize;
-        self.scroll_past_end = next.saturating_neg() as usize;
+        self.set_viewport_top(next);
     }
 
     pub fn view_abs_line(&self, view_row: usize) -> usize {
-        let sb_len = if self.alt_screen.is_some() {
-            0
-        } else {
-            self.scrollback.len()
-        };
-        let top_line = sb_len + self.scroll_past_end - self.scroll_offset;
-        top_line + view_row
+        self.viewport_top().saturating_add(view_row)
     }
 
     pub fn view_to_abs(&self, view_row: usize, view_col: usize) -> (usize, usize) {
@@ -179,24 +205,7 @@ impl TerminalGrid {
     }
 
     pub fn row_slice(&self, view_row: usize) -> &[Cell] {
-        let sb_len = if self.alt_screen.is_some() {
-            0
-        } else {
-            self.scrollback.len()
-        };
-        let top_line = sb_len + self.scroll_past_end - self.scroll_offset;
-        let abs_line = top_line + view_row;
-        if abs_line < sb_len {
-            let (ref row, _) = self.scrollback[abs_line];
-            let len = row.len().min(self.cols);
-            &row[..len]
-        } else if abs_line >= sb_len + self.rows {
-            &[]
-        } else {
-            let screen_row = (abs_line - sb_len).min(self.rows - 1);
-            let start = screen_row * self.cols;
-            &self.cells[start..start + self.cols]
-        }
+        self.abs_row_slice(self.view_abs_line(view_row))
     }
 
     pub fn preview_rows(&self, max_rows: usize, max_cols: usize) -> Vec<&[Cell]> {
@@ -225,3 +234,7 @@ impl TerminalGrid {
             .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "tests/scrolling.rs"]
+mod tests;

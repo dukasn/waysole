@@ -113,7 +113,6 @@ impl TerminalGrid {
             };
         }
         self.cursor_x += w;
-        self.scroll_offset = 0;
     }
 
     fn previous_cell_index(&self) -> Option<usize> {
@@ -162,11 +161,22 @@ impl TerminalGrid {
         let count = count.min(bottom - top + 1);
         for _ in 0..count {
             if top == 0 && self.alt_screen.is_none() {
+                let previous_scrollback_len = self.scrollback.len();
+                let was_following_output = self.viewport_top == previous_scrollback_len;
+                let previous_view_top = self.viewport_top;
                 let evicted = trim_blank_tail(&self.cells[0..self.cols]);
                 let evicted_wrap = self.row_wrapped.first().copied().unwrap_or(false);
                 self.scrollback.push_back((evicted, evicted_wrap));
                 while self.scrollback.len() > self.max_scrollback {
                     self.scrollback.pop_front();
+                }
+                if !was_following_output {
+                    let removed = previous_scrollback_len
+                        .saturating_add(1)
+                        .saturating_sub(self.scrollback.len());
+                    self.set_viewport_top(previous_view_top.saturating_sub(removed));
+                } else {
+                    self.set_viewport_top(self.scrollback.len());
                 }
             }
             for r in top..bottom {
@@ -225,8 +235,7 @@ impl TerminalGrid {
         self.alt_screen = Some((main, main_wrapped, self.cursor_x, self.cursor_y));
         self.cursor_x = 0;
         self.cursor_y = 0;
-        self.scroll_offset = 0;
-        self.scroll_past_end = 0;
+        self.viewport_top = 0;
         self.h_scroll_offset = 0;
         self.selection = None;
     }
@@ -242,6 +251,7 @@ impl TerminalGrid {
             self.cursor_x = cx.min(self.cols - 1);
             self.cursor_y = cy.min(self.rows - 1);
             self.selection = None;
+            self.set_viewport_top(self.scrollback.len());
         }
     }
 

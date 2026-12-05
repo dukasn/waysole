@@ -355,11 +355,11 @@ pub(super) mod imp {
                 }
             }
 
-            let cursor_view_row = locked.cursor_y as isize - locked.scroll_past_end as isize;
+            let cursor_view_row = locked.cursor_y.saturating_sub(locked.past_end_rows());
             if locked.cursor_visible
-                && locked.scroll_offset == 0
-                && cursor_view_row >= 0
-                && (cursor_view_row as usize) < visible_rows
+                && locked.viewport_top() >= locked.visible_history_len()
+                && locked.past_end_rows() <= locked.cursor_y
+                && cursor_view_row < visible_rows
                 && self.cursor_blink_visible.get()
             {
                 let cur_col = locked.cursor_x.min(locked.cols - 1);
@@ -641,23 +641,26 @@ fn sync_scrollbars(
 ) {
     syncing.set(true);
     let max_h = grid.max_h_scroll();
-    hadj.set_lower(0.0);
-    hadj.set_upper(grid.cols as f64);
-    hadj.set_page_size(grid.viewport_cols as f64);
-    hadj.set_value(grid.h_scroll_offset as f64);
+    hadj.configure(
+        grid.h_scroll_offset as f64,
+        0.0,
+        grid.cols as f64,
+        1.0,
+        grid.viewport_cols as f64,
+        grid.viewport_cols as f64,
+    );
     hscroll.set_visible(max_h > 0);
 
-    let sb_len = grid.scrollback.len();
-    let past_end = if grid.allow_scroll_past_end {
-        grid.rows.saturating_sub(1)
-    } else {
-        0
-    };
-    vadj.set_lower(0.0);
-    vadj.set_upper((sb_len + past_end + grid.rows) as f64);
-    vadj.set_page_size(grid.rows as f64);
-    vadj.set_value((sb_len + grid.scroll_past_end).saturating_sub(grid.scroll_offset) as f64);
-    vscroll.set_visible(sb_len > 0 || past_end > 0);
+    let max_top = grid.max_viewport_top();
+    vadj.configure(
+        grid.viewport_top() as f64,
+        0.0,
+        max_top.saturating_add(grid.rows) as f64,
+        1.0,
+        grid.rows as f64,
+        grid.rows as f64,
+    );
+    vscroll.set_visible(max_top > 0);
     syncing.set(false);
 }
 
