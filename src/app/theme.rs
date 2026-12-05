@@ -424,12 +424,18 @@ pub(super) fn update_session_css(
         }}
 
         .workspace-create-section.drop-target {{
-            background-color: color-mix(in srgb, @accent_bg_color 12%, transparent);
+            background-color: transparent;
             border-color: @accent_color;
+            box-shadow: none;
         }}
 
         .workspace-create-section {{
             background: transparent;
+        }}
+
+        .workspace-create-drop-target {{
+            border: 1px dashed color-mix(in srgb, @window_fg_color 22%, transparent);
+            box-shadow: none;
         }}
 
         .theme-swatch {{
