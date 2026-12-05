@@ -32,6 +32,31 @@ use theme::{
 const APP_ID: &str = "io.github.waysole.Waysole";
 const ICON_RESOURCE_PATH: &str = "/io/github/waysole/Waysole/icons";
 
+fn window_button_side(layout: Option<&str>) -> gtk::PackType {
+    let Some((start, end)) = layout.and_then(|value| value.split_once(':')) else {
+        return gtk::PackType::End;
+    };
+    if start.split(',').any(|button| button.trim() == "close") {
+        gtk::PackType::Start
+    } else if end.split(',').any(|button| button.trim() == "close") {
+        gtk::PackType::End
+    } else if !start.trim().is_empty() && end.trim().is_empty() {
+        gtk::PackType::Start
+    } else {
+        gtk::PackType::End
+    }
+}
+
+fn compact_sidebar_supported(layout: Option<&str>) -> bool {
+    // GNOME can report appmenu:close even when Close is the only rendered button.
+    layout.is_none_or(|layout| {
+        layout
+            .split([':', ','])
+            .map(str::trim)
+            .all(|button| button.is_empty() || button == "close" || button == "appmenu")
+    })
+}
+
 fn register_app_icon() {
     static REGISTER: std::sync::Once = std::sync::Once::new();
     REGISTER.call_once(|| {
@@ -124,6 +149,12 @@ fn build_window(app: &adw::Application) {
 
     let sidebar = make_sidebar();
     split.set_sidebar(Some(&sidebar.toolbar));
+    let settings = gtk::Settings::default().expect("GTK settings unavailable");
+    let compact_supported = Rc::new(Cell::new(compact_sidebar_supported(
+        settings.gtk_decoration_layout().as_deref(),
+    )));
+    let toggle_sidebar = gio::SimpleAction::new("toggle-sidebar", None);
+    toggle_sidebar.set_enabled(compact_supported.get());
 
     let sidebar_mode = Rc::new(Cell::new(initial_config.sidebar_expanded));
     let overlay_titlebar = Rc::new(Cell::new(initial_config.overlay_titlebar));
@@ -133,15 +164,19 @@ fn build_window(app: &adw::Application) {
     let default_cwd = Rc::new(RefCell::new(initial_config.default_cwd.clone()));
     let restore_scrollback = Rc::new(Cell::new(initial_config.restore_scrollback));
     let zoom_percent = Rc::new(Cell::new(initial_config.zoom_percent.clamp(50, 200)));
-    if !initial_config.sidebar_expanded {
+    if !initial_config.sidebar_expanded && compact_supported.get() {
         set_sidebar_mode(&split, &sidebar, false, false);
     }
 
     let content_toolbar = adw::ToolbarView::new();
     content_toolbar.add_css_class("terminal-content-pane");
-    let zoom_label = gtk::Label::new(Some(&format!("{}%", zoom_percent.get())));
+    let zoom_labels: Vec<_> = (0..3)
+        .map(|_| gtk::Label::new(Some(&format!("{}%", zoom_percent.get()))))
+        .collect();
     let content_header = adw::HeaderBar::new();
     content_header.add_css_class("flat");
+    content_header.set_show_start_title_buttons(false);
+    content_header.set_show_end_title_buttons(false);
     let narrow_reveal_button = gtk::Button::from_icon_name("sidebar-show-symbolic");
     configure_rail_control(&narrow_reveal_button);
     narrow_reveal_button.set_action_name(Some("win.toggle-sidebar"));
@@ -149,8 +184,79 @@ fn build_window(app: &adw::Application) {
     narrow_reveal_button.set_visible(false);
     let content_title = adw::WindowTitle::new("Waysole", "");
     content_header.set_title_widget(Some(&content_title));
-    let primary_menu_button = make_primary_menu_button(&zoom_label, &config_store);
-    content_header.pack_end(&primary_menu_button);
+    let expanded_menu_button = make_primary_menu_button(&zoom_labels[0], &config_store);
+    sidebar.expanded_menu_slot.append(&expanded_menu_button);
+    let compact_menu_button = make_primary_menu_button(&zoom_labels[1], &config_store);
+    configure_rail_control(&compact_menu_button);
+    sidebar.compact_menu_slot.append(&compact_menu_button);
+    let content_menu_button = make_primary_menu_button(&zoom_labels[2], &config_store);
+    content_menu_button.set_visible(false);
+    content_header.pack_end(&content_menu_button);
+    let sync_window_chrome = {
+        let split = split.clone();
+        let sidebar = clone_sidebar_parts(&sidebar);
+        let content_header = content_header.clone();
+        let content_menu_button = content_menu_button.clone();
+        let narrow_reveal_button = narrow_reveal_button.clone();
+        let compact_supported = compact_supported.clone();
+        let toggle_sidebar = toggle_sidebar.clone();
+        let settings_for_update = settings.clone();
+        let update = Rc::new(move |narrow: bool| {
+            let layout = settings_for_update.gtk_decoration_layout();
+            let side = window_button_side(layout.as_deref());
+            let supported = compact_sidebar_supported(layout.as_deref());
+            compact_supported.set(supported);
+            toggle_sidebar.set_enabled(supported || narrow);
+            split.set_sidebar_position(side);
+            if side == gtk::PackType::End {
+                sidebar.toolbar.add_css_class("sidebar-at-end");
+            } else {
+                sidebar.toolbar.remove_css_class("sidebar-at-end");
+            }
+            sidebar.expanded_header.remove(&sidebar.expanded_menu_slot);
+            if side == gtk::PackType::Start {
+                sidebar
+                    .expanded_header
+                    .pack_start(&sidebar.expanded_menu_slot);
+            } else {
+                sidebar
+                    .expanded_header
+                    .pack_end(&sidebar.expanded_menu_slot);
+            }
+            sidebar
+                .expanded_header
+                .set_show_start_title_buttons(!narrow);
+            sidebar.expanded_header.set_show_end_title_buttons(!narrow);
+            sidebar.compact_window_controls.set_side(side);
+            sidebar
+                .compact_window_controls
+                .set_visible(layout.as_deref().is_none_or(|layout| {
+                    layout
+                        .split([':', ','])
+                        .any(|button| button.trim() == "close")
+                }));
+            sidebar.compact_window_controls.set_decoration_layout(Some(
+                if side == gtk::PackType::Start {
+                    "close:"
+                } else {
+                    ":close"
+                },
+            ));
+            content_header.set_show_start_title_buttons(narrow);
+            content_header.set_show_end_title_buttons(narrow);
+            content_menu_button.set_visible(narrow);
+            if narrow_reveal_button.parent().as_ref() == Some(content_header.upcast_ref()) {
+                content_header.remove(&narrow_reveal_button);
+                if side == gtk::PackType::Start {
+                    content_header.pack_start(&narrow_reveal_button);
+                } else {
+                    content_header.pack_end(&narrow_reveal_button);
+                }
+            }
+        });
+        update(false);
+        update
+    };
     content_toolbar.add_top_bar(&content_header);
     let content_overlay = gtk::Overlay::new();
     content_overlay.add_css_class("terminal-content-overlay");
@@ -252,6 +358,7 @@ fn build_window(app: &adw::Application) {
         let split = split.clone();
         let sidebar = clone_sidebar_parts(&sidebar);
         let sidebar_mode = sidebar_mode.clone();
+        let compact_supported = compact_supported.clone();
         let smooth_sidebar = smooth_sidebar.clone();
         let viewport_tier = viewport_tier.clone();
         let medium_active = medium_active.clone();
@@ -262,6 +369,7 @@ fn build_window(app: &adw::Application) {
         let content_header = content_header.clone();
         let content_title = content_title.clone();
         let narrow_reveal_button = narrow_reveal_button.clone();
+        let sync_window_chrome = sync_window_chrome.clone();
         Rc::new(move || {
             let next_tier = if narrow_active.get() {
                 ViewportTier::Narrow
@@ -272,6 +380,7 @@ fn build_window(app: &adw::Application) {
             };
             if viewport_tier.get() != next_tier {
                 viewport_tier.set(next_tier);
+                sync_window_chrome(next_tier == ViewportTier::Narrow);
                 apply_titlebar_overlay(
                     &content_overlay,
                     &content_toolbar,
@@ -284,6 +393,7 @@ fn build_window(app: &adw::Application) {
                     &split,
                     &sidebar,
                     sidebar_mode.get(),
+                    compact_supported.get(),
                     next_tier,
                     &narrow_reveal_button,
                     smooth_sidebar.get(),
@@ -328,6 +438,37 @@ fn build_window(app: &adw::Application) {
         });
         window.add_breakpoint(bp_narrow);
     }
+    {
+        let sync_window_chrome = sync_window_chrome.clone();
+        let split = split.clone();
+        let sidebar = clone_sidebar_parts(&sidebar);
+        let sidebar_mode = sidebar_mode.clone();
+        let compact_supported = compact_supported.clone();
+        let viewport_tier = viewport_tier.clone();
+        let narrow_reveal_button = narrow_reveal_button.clone();
+        let smooth_sidebar = smooth_sidebar.clone();
+        let handler = settings.connect_gtk_decoration_layout_notify(move |_| {
+            let tier = viewport_tier.get();
+            sync_window_chrome(tier == ViewportTier::Narrow);
+            if tier != ViewportTier::Narrow {
+                sync_responsive_sidebar(
+                    &split,
+                    &sidebar,
+                    sidebar_mode.get(),
+                    compact_supported.get(),
+                    tier,
+                    &narrow_reveal_button,
+                    smooth_sidebar.get(),
+                );
+            }
+        });
+        let handler = RefCell::new(Some(handler));
+        window.connect_destroy(move |_| {
+            if let Some(handler) = handler.borrow_mut().take() {
+                settings.disconnect(handler);
+            }
+        });
+    }
 
     let content_title_for_ui = content_title.clone();
     let workspace = WorkspaceController::new(WorkspaceUi {
@@ -360,12 +501,15 @@ fn build_window(app: &adw::Application) {
             })
         },
     });
-    if let Some(popover) = primary_menu_button
-        .popover()
-        .and_downcast::<gtk::PopoverMenu>()
-    {
-        let workspace = workspace.clone();
-        popover.connect_closed(move |_| workspace.focus_active_session());
+    for menu_button in [
+        &expanded_menu_button,
+        &compact_menu_button,
+        &content_menu_button,
+    ] {
+        if let Some(popover) = menu_button.popover().and_downcast::<gtk::PopoverMenu>() {
+            let workspace = workspace.clone();
+            popover.connect_closed(move |_| workspace.focus_active_session());
+        }
     }
     workspace.refresh_active_chrome();
     {
@@ -397,6 +541,8 @@ fn build_window(app: &adw::Application) {
         &split,
         &sidebar,
         &sidebar_mode,
+        &compact_supported,
+        &toggle_sidebar,
         &viewport_tier,
         &narrow_reveal_button,
         &smooth_sidebar,
@@ -412,7 +558,7 @@ fn build_window(app: &adw::Application) {
         &restore_scrollback,
         &window_stack,
         &workspace,
-        &zoom_label,
+        &zoom_labels,
         &zoom_percent,
         &zoom_provider,
         &config_store,
@@ -461,6 +607,8 @@ fn register_window_actions(
     split: &adw::OverlaySplitView,
     sidebar: &SidebarParts,
     sidebar_mode: &Rc<Cell<bool>>,
+    compact_supported: &Rc<Cell<bool>>,
+    toggle_sidebar: &gio::SimpleAction,
     viewport_tier: &Rc<Cell<ViewportTier>>,
     narrow_reveal_button: &gtk::Button,
     smooth_sidebar: &Rc<Cell<bool>>,
@@ -476,7 +624,7 @@ fn register_window_actions(
     restore_scrollback: &Rc<Cell<bool>>,
     window_stack: &gtk::Stack,
     workspace: &WorkspaceController,
-    zoom_label: &gtk::Label,
+    zoom_labels: &[gtk::Label],
     zoom_percent: &Rc<Cell<u32>>,
     zoom_provider: &gtk::CssProvider,
     config_store: &ConfigStore,
@@ -507,17 +655,20 @@ fn register_window_actions(
     }
     window.add_action(&toggle_overlay);
     app.set_accels_for_action("win.toggle-titlebar-overlay", &["<Primary><Shift>h"]);
-    let toggle_sidebar = gio::SimpleAction::new("toggle-sidebar", None);
     {
         let split = split.clone();
         let sidebar = clone_sidebar_parts(sidebar);
         let mode = sidebar_mode.clone();
         let viewport_tier = viewport_tier.clone();
+        let compact_supported = compact_supported.clone();
         let smooth = smooth_sidebar.clone();
         let config_store = config_store.clone();
         toggle_sidebar.connect_activate(move |_, _| {
             if viewport_tier.get() == ViewportTier::Narrow {
                 split.set_show_sidebar(!split.shows_sidebar());
+                return;
+            }
+            if !compact_supported.get() {
                 return;
             }
             let next = !mode.get();
@@ -526,7 +677,7 @@ fn register_window_actions(
             config_store.update(|cfg| cfg.sidebar_expanded = next);
         });
     }
-    window.add_action(&toggle_sidebar);
+    window.add_action(toggle_sidebar);
     app.set_accels_for_action("win.toggle-sidebar", &["<Primary><Shift>b"]);
 
     let new_session = gio::SimpleAction::new("new-session", None);
@@ -621,7 +772,7 @@ fn register_window_actions(
     ] {
         let action = gio::SimpleAction::new(name, None);
         let zoom_percent = zoom_percent.clone();
-        let zoom_label = zoom_label.clone();
+        let zoom_labels = zoom_labels.to_vec();
         let zoom_provider = zoom_provider.clone();
         let terminal_theme = terminal_theme.clone();
         let workspace = workspace.clone();
@@ -633,7 +784,9 @@ fn register_window_actions(
                 (zoom_percent.get() as i32 + delta).clamp(50, 200) as u32
             };
             zoom_percent.set(next);
-            zoom_label.set_text(&format!("{next}%"));
+            for label in &zoom_labels {
+                label.set_text(&format!("{next}%"));
+            }
             config_store.update(|cfg| cfg.zoom_percent = next);
             let cfg = config_store.data.borrow();
             update_zoom_css(&zoom_provider, &cfg);
@@ -650,6 +803,7 @@ fn register_window_actions(
         let split = split.clone();
         let sidebar = clone_sidebar_parts(sidebar);
         let sidebar_mode = sidebar_mode.clone();
+        let compact_supported = compact_supported.clone();
         let viewport_tier = viewport_tier.clone();
         let narrow_reveal_button = narrow_reveal_button.clone();
         let config_store = config_store.clone();
@@ -665,7 +819,7 @@ fn register_window_actions(
         let default_cwd = default_cwd.clone();
         let restore_scrollback = restore_scrollback.clone();
         let zoom_percent = zoom_percent.clone();
-        let zoom_label = zoom_label.clone();
+        let zoom_labels = zoom_labels.to_vec();
         let zoom_provider = zoom_provider.clone();
         let workspace = workspace.clone();
         preferences_action.connect_activate(move |_, _| {
@@ -674,6 +828,7 @@ fn register_window_actions(
                 &split,
                 &sidebar,
                 &sidebar_mode,
+                &compact_supported,
                 &viewport_tier,
                 &narrow_reveal_button,
                 &config_store,
@@ -689,7 +844,7 @@ fn register_window_actions(
                 &default_cwd,
                 &restore_scrollback,
                 &zoom_percent,
-                &zoom_label,
+                &zoom_labels,
                 &zoom_provider,
                 &workspace,
             );

@@ -217,6 +217,11 @@ pub(super) fn update_session_css(
             transition: background-color {SIDEBAR_TRANSITION_DURATION_MS}ms ease, color {SIDEBAR_TRANSITION_DURATION_MS}ms ease;
         }}
 
+        .terminal-sidebar-pane.sidebar-at-end {{
+            border-right: 0;
+            border-left: 1px solid {sidebar_border};
+        }}
+
         .terminal-sidebar-pane:backdrop {{
             color: color-mix(in srgb, {sidebar_foreground} 55%, transparent);
         }}

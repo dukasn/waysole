@@ -63,6 +63,8 @@ pub(crate) const SIDEBAR_CONTENT_INSET: i32 = 6;
 pub(crate) const SIDEBAR_TOP_CONTENT_INSET: i32 = 6;
 /// Top/bottom padding around the compact rail header and footer.
 pub(crate) const SIDEBAR_RAIL_VERTICAL_INSET: i32 = 8;
+/// Space separating the native window control from compact sidebar actions.
+pub(crate) const SIDEBAR_RAIL_WINDOW_CONTROL_GAP: i32 = 10;
 /// Gap between pinned-session tiles in the expanded workspace page.
 pub(crate) const SIDEBAR_PINNED_TILE_GAP: u32 = 6;
 /// Top inset before the expanded pinned-session tile area.

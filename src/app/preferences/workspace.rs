@@ -102,7 +102,7 @@ pub(super) fn build_workspace_page(
     workspace_page.add(&defaults_group);
 
     let config_group = adw::PreferencesGroup::builder()
-        .title("Configuration & Persistence")
+        .title("Configuration &amp; Persistence")
         .description("Crash-safe atomic storage on every change")
         .build();
     let config_path = AppConfig::path().display().to_string();

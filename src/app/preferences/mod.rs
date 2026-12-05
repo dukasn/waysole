@@ -8,6 +8,7 @@ pub(super) fn show_preferences_dialog(
     split: &adw::OverlaySplitView,
     sidebar: &SidebarParts,
     sidebar_mode: &Rc<Cell<bool>>,
+    compact_supported: &Rc<Cell<bool>>,
     viewport_tier: &Rc<Cell<ViewportTier>>,
     narrow_reveal_button: &gtk::Button,
     config_store: &ConfigStore,
@@ -23,7 +24,7 @@ pub(super) fn show_preferences_dialog(
     default_cwd: &Rc<RefCell<String>>,
     restore_scrollback: &Rc<Cell<bool>>,
     zoom_percent: &Rc<Cell<u32>>,
-    zoom_label: &gtk::Label,
+    zoom_labels: &[gtk::Label],
     zoom_provider: &gtk::CssProvider,
     workspace: &WorkspaceController,
 ) {
@@ -305,7 +306,7 @@ pub(super) fn show_preferences_dialog(
     appearance_page.add(&cursor_group);
 
     let theme_group = adw::PreferencesGroup::builder()
-        .title("Theme & Scale")
+        .title("Theme &amp; Scale")
         .description("Color scheme and interface zoom")
         .build();
 
@@ -342,7 +343,7 @@ pub(super) fn show_preferences_dialog(
     zoom_row.set_value(zoom_percent.get() as f64);
     {
         let zoom_percent = zoom_percent.clone();
-        let zoom_label = zoom_label.clone();
+        let zoom_labels = zoom_labels.to_vec();
         let zoom_provider = zoom_provider.clone();
         let terminal_theme = terminal_theme.clone();
         let workspace = workspace.clone();
@@ -350,7 +351,9 @@ pub(super) fn show_preferences_dialog(
         zoom_row.connect_value_notify(move |row| {
             let val = (row.value().round() as u32).clamp(50, 200);
             zoom_percent.set(val);
-            zoom_label.set_text(&format!("{val}%"));
+            for label in &zoom_labels {
+                label.set_text(&format!("{val}%"));
+            }
             config_store.update(|cfg| cfg.zoom_percent = val);
             let cfg = config_store.data.borrow();
             update_zoom_css(&zoom_provider, &cfg);
@@ -363,22 +366,31 @@ pub(super) fn show_preferences_dialog(
     appearance_page.add(&theme_group);
 
     let chrome_group = adw::PreferencesGroup::builder()
-        .title("Chrome & Layout")
+        .title("Chrome &amp; Layout")
         .description("Window appearance and sidebar behavior")
         .build();
     let expanded_sidebar_row = adw::SwitchRow::builder()
         .title("Expanded Sidebar")
-        .subtitle("Show workspace names and session titles in the rail")
-        .active(sidebar_mode.get())
+        .subtitle(if compact_supported.get() {
+            "Show workspace names and session titles in the rail"
+        } else {
+            "Compact mode unsupported while other GNOME window buttons are enabled"
+        })
+        .active(sidebar_mode.get() || !compact_supported.get())
+        .sensitive(compact_supported.get())
         .build();
     {
         let split = split.clone();
         let sidebar = clone_sidebar_parts(sidebar);
         let sidebar_mode = sidebar_mode.clone();
+        let compact_supported = compact_supported.clone();
         let viewport_tier = viewport_tier.clone();
         let smooth_sidebar = smooth_sidebar.clone();
         let config_store = config_store.clone();
         expanded_sidebar_row.connect_active_notify(move |row| {
+            if !compact_supported.get() {
+                return;
+            }
             let active = row.is_active();
             if sidebar_mode.get() != active {
                 sidebar_mode.set(active);
@@ -386,6 +398,27 @@ pub(super) fn show_preferences_dialog(
                     set_sidebar_mode(&split, &sidebar, active, smooth_sidebar.get());
                 }
                 config_store.update(|cfg| cfg.sidebar_expanded = active);
+            }
+        });
+    }
+    {
+        let settings = gtk::Settings::default().expect("GTK settings unavailable");
+        let row = expanded_sidebar_row.clone();
+        let sidebar_mode = sidebar_mode.clone();
+        let handler = settings.connect_gtk_decoration_layout_notify(move |settings| {
+            let supported = compact_sidebar_supported(settings.gtk_decoration_layout().as_deref());
+            row.set_sensitive(supported);
+            row.set_subtitle(if supported {
+                "Show workspace names and session titles in the rail"
+            } else {
+                "Compact mode unsupported while other GNOME window buttons are enabled"
+            });
+            row.set_active(sidebar_mode.get() || !supported);
+        });
+        let handler = RefCell::new(Some(handler));
+        dialog.connect_closed(move |_| {
+            if let Some(handler) = handler.borrow_mut().take() {
+                settings.disconnect(handler);
             }
         });
     }
@@ -455,7 +488,7 @@ pub(super) fn show_preferences_dialog(
     }
     let overlay_row = adw::SwitchRow::builder()
         .title("Titlebar Overlay Mode")
-        .subtitle("Hide title and float window actions over a full-height terminal")
+        .subtitle("Let the terminal extend to the top edge of the content pane")
         .active(overlay_titlebar.get())
         .build();
     {

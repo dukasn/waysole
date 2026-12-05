@@ -1,5 +1,141 @@
 use super::*;
 
+#[test]
+fn sidebar_follows_configured_window_control_side() {
+    assert_eq!(
+        window_button_side(Some("close,minimize,maximize:")),
+        gtk::PackType::Start
+    );
+    assert_eq!(
+        window_button_side(Some(":minimize,maximize,close")),
+        gtk::PackType::End
+    );
+    assert_eq!(window_button_side(Some("menu:close")), gtk::PackType::End);
+    assert_eq!(window_button_side(Some("minimize:")), gtk::PackType::Start);
+    assert_eq!(window_button_side(None), gtk::PackType::End);
+}
+
+#[test]
+fn compact_sidebar_only_supports_close_only_window_controls() {
+    assert!(compact_sidebar_supported(Some(":close")));
+    assert!(compact_sidebar_supported(Some("close:")));
+    assert!(compact_sidebar_supported(Some("appmenu:close")));
+    assert!(!compact_sidebar_supported(Some(":minimize,close")));
+    assert!(!compact_sidebar_supported(Some("close,maximize:")));
+    assert!(!compact_sidebar_supported(Some("menu:close")));
+}
+
+#[test]
+#[ignore = "requires a graphical display and isolated Waysole config directories"]
+fn preferences_dialog_opens_without_markup_warnings() {
+    gtk::init().expect("GTK initialization failed");
+    adw::init().expect("libadwaita initialization failed");
+    let app = adw::Application::builder()
+        .application_id("io.github.waysole.Waysole.Test")
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    app.register(None::<&gio::Cancellable>)
+        .expect("application registration failed");
+    build_window(&app);
+    let window = app.active_window().expect("Waysole window did not open");
+    window
+        .activate_action("win.preferences", None)
+        .expect("Preferences action failed");
+
+    let context = gtk::glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_millis(200);
+    while std::time::Instant::now() < deadline {
+        while context.pending() {
+            context.iteration(false);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    window.close();
+}
+
+#[test]
+#[ignore = "requires a graphical display"]
+fn extra_window_controls_force_expanded_sidebar_until_supported() {
+    gtk::init().expect("GTK initialization failed");
+    adw::init().expect("libadwaita initialization failed");
+    let split = adw::OverlaySplitView::new();
+    let sidebar = make_sidebar();
+    split.set_sidebar(Some(&sidebar.toolbar));
+    let reveal = gtk::Button::new();
+
+    sync_responsive_sidebar(
+        &split,
+        &sidebar,
+        false,
+        false,
+        ViewportTier::Wide,
+        &reveal,
+        false,
+    );
+    assert_eq!(
+        sidebar.top_stack.visible_child_name().as_deref(),
+        Some("expanded")
+    );
+
+    sync_responsive_sidebar(
+        &split,
+        &sidebar,
+        false,
+        true,
+        ViewportTier::Wide,
+        &reveal,
+        false,
+    );
+    assert_eq!(
+        sidebar.top_stack.visible_child_name().as_deref(),
+        Some("compact")
+    );
+}
+
+#[test]
+#[ignore = "requires a graphical display"]
+fn compact_sidebar_keeps_native_close_control_inside_rail() {
+    gtk::init().expect("GTK initialization failed");
+    adw::init().expect("libadwaita initialization failed");
+
+    let window = gtk::Window::new();
+    window.set_default_size(800, 500);
+    let split = adw::OverlaySplitView::new();
+    let sidebar = make_sidebar();
+    split.set_sidebar(Some(&sidebar.toolbar));
+    split.set_content(Some(&gtk::Box::new(gtk::Orientation::Vertical, 0)));
+    set_sidebar_mode(&split, &sidebar, false, false);
+    window.set_child(Some(&split));
+    window.present();
+
+    let context = gtk::glib::MainContext::default();
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while sidebar.toolbar.width() == 0 && std::time::Instant::now() < deadline {
+        while context.pending() {
+            context.iteration(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let bounds = sidebar
+        .compact_window_controls
+        .compute_bounds(&sidebar.toolbar)
+        .expect("native close control is outside the sidebar");
+    assert!(bounds.x() >= 0.0);
+    assert!(bounds.x() + bounds.width() <= sidebar.toolbar.width() as f32);
+    let toggle = sidebar
+        .compact_window_controls
+        .next_sibling()
+        .expect("compact sidebar toggle is missing");
+    let toggle_bounds = toggle
+        .compute_bounds(&sidebar.toolbar)
+        .expect("compact sidebar toggle is outside the sidebar");
+    assert!(
+        toggle_bounds.y() - (bounds.y() + bounds.height())
+            >= SIDEBAR_RAIL_WINDOW_CONTROL_GAP as f32
+    );
+    window.close();
+}
+
 #[cfg(test)]
 mod desktop_entry_tests {
     use super::*;

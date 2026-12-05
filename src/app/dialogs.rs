@@ -9,7 +9,7 @@ pub(super) fn show_shortcuts_dialog(
 
     let page = adw::PreferencesPage::new();
     let sessions_group = adw::PreferencesGroup::builder()
-        .title("Sessions & Workspaces")
+        .title("Sessions &amp; Workspaces")
         .build();
     for (title, accel) in [
         ("New Session", "Ctrl+Shift+T"),
@@ -60,6 +60,11 @@ pub(super) fn apply_titlebar_overlay(
     narrow_reveal_button: &gtk::Button,
     overlay: bool,
 ) {
+    let control_side = window_button_side(
+        gtk::Settings::default()
+            .and_then(|settings| settings.gtk_decoration_layout())
+            .as_deref(),
+    );
     let header_is_overlaid = header.parent().as_ref() == Some(content_overlay.upcast_ref());
     if overlay && !header_is_overlaid {
         toolbar.remove(header);
@@ -78,22 +83,40 @@ pub(super) fn apply_titlebar_overlay(
             }
             content_overlay.add_overlay(narrow_reveal_button);
         }
-        narrow_reveal_button.set_halign(gtk::Align::Start);
+        narrow_reveal_button.set_halign(if control_side == gtk::PackType::Start {
+            gtk::Align::Start
+        } else {
+            gtk::Align::End
+        });
         narrow_reveal_button.set_valign(gtk::Align::Start);
         narrow_reveal_button.set_margin_top(6);
-        narrow_reveal_button.set_margin_start(6);
+        narrow_reveal_button.set_margin_start(if control_side == gtk::PackType::Start {
+            6
+        } else {
+            0
+        });
+        narrow_reveal_button.set_margin_end(if control_side == gtk::PackType::End {
+            6
+        } else {
+            0
+        });
         narrow_reveal_button.add_css_class("overlay-sidebar-button");
     } else {
         if reveal_is_overlaid {
             content_overlay.remove_overlay(narrow_reveal_button);
         }
         if narrow_reveal_button.parent().is_none() {
-            header.pack_start(narrow_reveal_button);
+            if control_side == gtk::PackType::Start {
+                header.pack_start(narrow_reveal_button);
+            } else {
+                header.pack_end(narrow_reveal_button);
+            }
         }
         narrow_reveal_button.set_halign(gtk::Align::Center);
         narrow_reveal_button.set_valign(gtk::Align::Center);
         narrow_reveal_button.set_margin_top(0);
         narrow_reveal_button.set_margin_start(0);
+        narrow_reveal_button.set_margin_end(0);
         narrow_reveal_button.remove_css_class("overlay-sidebar-button");
     }
 

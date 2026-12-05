@@ -13,6 +13,10 @@ pub(super) struct SidebarParts {
     pub(super) top_stack: gtk::Stack,
     pub(super) content_stack: gtk::Stack,
     pub(super) toggle_button: gtk::Button,
+    pub(super) expanded_header: adw::HeaderBar,
+    pub(super) compact_window_controls: gtk::WindowControls,
+    pub(super) expanded_menu_slot: gtk::Box,
+    pub(super) compact_menu_slot: gtk::Box,
     pub(super) expanded_groups_stack: gtk::Stack,
     pub(super) compact_groups_stack: gtk::Stack,
     pub(super) switcher_strip: gtk::Box,
@@ -34,6 +38,8 @@ pub(super) fn make_sidebar() -> SidebarParts {
     toggle_button.set_action_name(Some("win.toggle-sidebar"));
     toggle_button.set_tooltip_text(Some("Use compact sidebar (Ctrl+Shift+B)"));
     header.pack_start(&toggle_button);
+    let expanded_menu_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    header.pack_end(&expanded_menu_slot);
     let brand = gtk::Label::new(Some("Waysole"));
     brand.add_css_class("heading");
     header.set_title_widget(Some(&brand));
@@ -48,7 +54,19 @@ pub(super) fn make_sidebar() -> SidebarParts {
     compact_header_box.set_width_request(SIDEBAR_COMPACT_WIDTH);
     compact_header_box.set_margin_top(SIDEBAR_RAIL_VERTICAL_INSET);
     compact_header_box.set_margin_bottom(SIDEBAR_RAIL_VERTICAL_INSET);
+    let compact_window_controls = gtk::WindowControls::new(gtk::PackType::End);
+    compact_window_controls.set_decoration_layout(Some(":close"));
+    compact_window_controls.set_halign(gtk::Align::Center);
+    compact_window_controls.set_margin_bottom(SIDEBAR_RAIL_WINDOW_CONTROL_GAP);
+    compact_header_box.append(&compact_window_controls);
+    compact_toggle_button.set_margin_bottom(SIDEBAR_CONTROL_GAP);
     compact_header_box.append(&compact_toggle_button);
+    let compact_menu_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    compact_menu_slot.set_halign(gtk::Align::Center);
+    compact_header_box.append(&compact_menu_slot);
+    let compact_header_separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+    compact_header_separator.set_margin_top(SIDEBAR_SECTION_GAP);
+    compact_header_box.append(&compact_header_separator);
     let compact_header = gtk::WindowHandle::new();
     compact_header.set_child(Some(&compact_header_box));
 
@@ -179,6 +197,10 @@ pub(super) fn make_sidebar() -> SidebarParts {
         top_stack,
         content_stack,
         toggle_button,
+        expanded_header: header,
+        compact_window_controls,
+        expanded_menu_slot,
+        compact_menu_slot,
         expanded_groups_stack,
         compact_groups_stack,
         switcher_strip,
@@ -240,6 +262,10 @@ pub(super) fn clone_sidebar_parts(sidebar: &SidebarParts) -> SidebarParts {
         top_stack: sidebar.top_stack.clone(),
         content_stack: sidebar.content_stack.clone(),
         toggle_button: sidebar.toggle_button.clone(),
+        expanded_header: sidebar.expanded_header.clone(),
+        compact_window_controls: sidebar.compact_window_controls.clone(),
+        expanded_menu_slot: sidebar.expanded_menu_slot.clone(),
+        compact_menu_slot: sidebar.compact_menu_slot.clone(),
         expanded_groups_stack: sidebar.expanded_groups_stack.clone(),
         compact_groups_stack: sidebar.compact_groups_stack.clone(),
         switcher_strip: sidebar.switcher_strip.clone(),
@@ -252,23 +278,27 @@ pub(super) fn sync_responsive_sidebar(
     split: &adw::OverlaySplitView,
     sidebar: &SidebarParts,
     preferred_expanded: bool,
+    compact_supported: bool,
     tier: ViewportTier,
     narrow_reveal_button: &gtk::Button,
     animate: bool,
 ) {
     match tier {
         ViewportTier::Wide => {
+            let expanded = preferred_expanded || !compact_supported;
             split.set_collapsed(false);
             split.set_show_sidebar(true);
             narrow_reveal_button.set_visible(false);
             sidebar
                 .toggle_button
-                .set_tooltip_text(Some(if preferred_expanded {
+                .set_tooltip_text(Some(if !compact_supported {
+                    "Compact sidebar unavailable with current window buttons"
+                } else if expanded {
                     "Use compact sidebar (Ctrl+Shift+B)"
                 } else {
                     "Expand sidebar (Ctrl+Shift+B)"
                 }));
-            set_sidebar_mode(split, sidebar, preferred_expanded, animate);
+            set_sidebar_mode(split, sidebar, expanded, animate);
         }
         ViewportTier::Medium => {
             split.set_collapsed(false);
@@ -276,8 +306,12 @@ pub(super) fn sync_responsive_sidebar(
             narrow_reveal_button.set_visible(false);
             sidebar
                 .toggle_button
-                .set_tooltip_text(Some("Use compact sidebar (Ctrl+Shift+B)"));
-            set_sidebar_mode(split, sidebar, false, animate);
+                .set_tooltip_text(Some(if compact_supported {
+                    "Use compact sidebar (Ctrl+Shift+B)"
+                } else {
+                    "Compact sidebar unavailable with current window buttons"
+                }));
+            set_sidebar_mode(split, sidebar, !compact_supported, animate);
         }
         ViewportTier::Narrow => {
             split.set_collapsed(true);
