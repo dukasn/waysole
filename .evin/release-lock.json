@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "release": {
+    "version": "0.1.0",
+    "tag": "v0.1.0"
+  },
+  "packages": {
+    "waysole": {
+      "fingerprint": "sha256:3043d976ca4b96673da8c4e779a9b6baf398d917dae4cdeee2fbd439e33d9686",
+      "targets": {
+        "apk": {
+          "version": "0.1.0",
+          "revision": 1
+        },
+        "arch": {
+          "version": "0.1.0",
+          "revision": 1
+        },
+        "deb": {
+          "version": "0.1.0",
+          "revision": 1
+        },
+        "rpm": {
+          "version": "0.1.0",
+          "revision": 1
+        }
+      }
+    }
+  }
+}
