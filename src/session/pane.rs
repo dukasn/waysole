@@ -425,6 +425,9 @@ impl TerminalSessionPane {
             let syncing_scroll = self.syncing_scroll.clone();
             let on_event = self.on_event.clone();
             let preview = self.preview.clone();
+            let pty = self.pty.clone();
+            let mut last_cwd = self.cwd.clone();
+            let mut last_cwd_poll = std::time::Instant::now();
             let last_cursor = Cell::new(None);
             gtk::glib::timeout_add_local(Duration::from_millis(16), move || {
                 let Some(area) = area_weak.upgrade() else {
@@ -451,6 +454,36 @@ impl TerminalSessionPane {
                         Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                             return gtk::glib::ControlFlow::Break;
                         }
+                    }
+                }
+                if last_cwd_poll.elapsed() >= Duration::from_millis(500) {
+                    last_cwd_poll = std::time::Instant::now();
+                    let current_dir =
+                        pty.borrow()
+                            .as_ref()
+                            .and_then(|pty| pty.current_dir())
+                            .map(|path| {
+                                let path = path.to_string_lossy().into_owned();
+                                if let Some(home) = dirs::home_dir()
+                                    && let Some(home) = home.to_str()
+                                    && let Some(relative) = path.strip_prefix(home)
+                                {
+                                    if relative.is_empty() {
+                                        "~".to_string()
+                                    } else if relative.starts_with('/') {
+                                        format!("~{relative}")
+                                    } else {
+                                        path
+                                    }
+                                } else {
+                                    path
+                                }
+                            });
+                    if let Some(current_dir) = current_dir
+                        && current_dir != last_cwd
+                    {
+                        last_cwd = current_dir.clone();
+                        on_event(SessionEvent::CwdChanged(current_dir));
                     }
                 }
                 gtk::glib::ControlFlow::Continue

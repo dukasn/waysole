@@ -120,6 +120,20 @@ impl PtyHandle {
             });
         }
     }
+
+    /// Returns the shell process's current directory on Linux. This keeps
+    /// session restore accurate even when the shell does not emit OSC 7.
+    #[cfg(target_os = "linux")]
+    pub fn current_dir(&self) -> Option<PathBuf> {
+        let child = self.child.lock().ok()?;
+        let pid = child.process_id()?;
+        std::fs::read_link(format!("/proc/{pid}/cwd")).ok()
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn current_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 impl Drop for PtyHandle {
