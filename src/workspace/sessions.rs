@@ -107,7 +107,10 @@ impl WorkspaceController {
         tab_page.set_title(&title);
         tab_page.set_icon(Some(&gtk::gio::ThemedIcon::new(&icon)));
 
-        let expanded_row = adw::ActionRow::builder().title(&title).build();
+        let expanded_row = adw::ActionRow::builder()
+            .title(&title)
+            .title_lines(1)
+            .build();
         expanded_row.set_tooltip_text(Some(&format!("{title} — {cwd}")));
         let row_icon = gtk::Image::from_icon_name(&icon);
         expanded_row.add_prefix(&row_icon);
