@@ -3,6 +3,22 @@ use super::*;
 type ActiveSessionUpdate = (Option<String>, Option<Rgb>, Option<(String, String)>);
 
 impl WorkspaceController {
+    pub fn focus_active_session(&self) {
+        let pane = {
+            let state = self.state.borrow();
+            state
+                .groups
+                .iter()
+                .find(|group| group.id == state.active_group_id)
+                .and_then(|group| group.active_session_id)
+                .and_then(|session_id| state.sessions.get(&session_id))
+                .map(|session| session.pane.clone())
+        };
+        if let Some(pane) = pane {
+            pane.focus();
+        }
+    }
+
     pub fn create_session_in_active_group(&self) -> usize {
         let group_id = self.state.borrow().active_group_id;
         let session_id = self.create_session(group_id, true);
@@ -503,7 +519,6 @@ impl WorkspaceController {
         self.ui.content_view_stack.set_visible_child_name("tabs");
         self.ui.tab_view.set_selected_page(&tab_page);
         pane.ensure_started();
-        pane.focus();
 
         if let Some(list) = group_list {
             if is_pinned {
@@ -532,6 +547,7 @@ impl WorkspaceController {
         self.update_chrome_css(palette_override.as_deref(), bg);
         self.mark_dirty();
         (self.ui.on_session_activated)();
+        pane.focus();
     }
 
     pub(super) fn handle_session_event(&self, session_id: usize, event: SessionEvent) {

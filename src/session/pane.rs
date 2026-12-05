@@ -7,6 +7,7 @@ pub struct TerminalSessionPane {
     pub(super) root: gtk::Box,
     pub(super) area: TerminalCanvas,
     pub(super) cwd: String,
+    pub(super) focus_when_mapped: Rc<Cell<bool>>,
     pub(super) grid: Arc<Mutex<TerminalGrid>>,
     pub(super) pty: Rc<RefCell<Option<Arc<PtyHandle>>>>,
     pub(super) started: Cell<bool>,
@@ -37,6 +38,15 @@ impl TerminalSessionPane {
         area.set_focusable(true);
         area.set_can_focus(true);
         area.set_cursor_from_name(Some("text"));
+        let focus_when_mapped = Rc::new(Cell::new(false));
+        {
+            let focus_when_mapped = focus_when_mapped.clone();
+            area.connect_map(move |area| {
+                if focus_when_mapped.replace(false) {
+                    area.grab_focus();
+                }
+            });
+        }
 
         let hadj = gtk::Adjustment::new(0.0, 0.0, 0.0, 1.0, 10.0, 0.0);
         let hscroll = gtk::Scrollbar::new(gtk::Orientation::Horizontal, Some(&hadj));
@@ -372,6 +382,7 @@ impl TerminalSessionPane {
             root,
             area,
             cwd: cwd.to_string(),
+            focus_when_mapped,
             grid,
             pty,
             started: Cell::new(false),
@@ -544,7 +555,11 @@ impl TerminalSessionPane {
     }
 
     pub fn focus(&self) {
-        self.area.grab_focus();
+        if self.area.is_mapped() {
+            self.area.grab_focus();
+        } else {
+            self.focus_when_mapped.set(true);
+        }
     }
 
     pub fn queue_draw(&self) {
@@ -609,5 +624,14 @@ pub(super) fn make_terminal_context_menu(
     });
     menu.append_section(None, &edit);
     append_menu(&menu, &actions);
-    make_context_popover(anchor, &menu, &actions)
+    let popover = make_context_popover(anchor, &menu, &actions);
+    let terminal = terminal.downgrade();
+    popover.connect_closed(move |_| {
+        if let Some(terminal) = terminal.upgrade()
+            && terminal.is_mapped()
+        {
+            terminal.grab_focus();
+        }
+    });
+    popover
 }

@@ -1,6 +1,9 @@
 use super::*;
 
-pub(super) fn show_shortcuts_dialog(window: &adw::ApplicationWindow) {
+pub(super) fn show_shortcuts_dialog(
+    window: &adw::ApplicationWindow,
+    workspace: &WorkspaceController,
+) {
     let dialog = adw::PreferencesDialog::new();
     dialog.set_title("Keyboard Shortcuts");
 
@@ -44,6 +47,8 @@ pub(super) fn show_shortcuts_dialog(window: &adw::ApplicationWindow) {
     page.add(&sessions_group);
     page.add(&window_group);
     dialog.add(&page);
+    let workspace = workspace.clone();
+    dialog.connect_closed(move |_| workspace.focus_active_session());
     dialog.present(Some(window));
 }
 
@@ -137,8 +142,11 @@ pub(super) fn make_copyable_path_row(
     row
 }
 
-pub(super) fn show_about_dialog(window: &adw::ApplicationWindow) {
-    make_about_dialog().present(Some(window));
+pub(super) fn show_about_dialog(window: &adw::ApplicationWindow, workspace: &WorkspaceController) {
+    let dialog = make_about_dialog();
+    let workspace = workspace.clone();
+    dialog.connect_closed(move |_| workspace.focus_active_session());
+    dialog.present(Some(window));
 }
 
 pub(super) fn make_about_dialog() -> adw::AboutDialog {

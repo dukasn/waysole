@@ -149,7 +149,8 @@ fn build_window(app: &adw::Application) {
     narrow_reveal_button.set_visible(false);
     let content_title = adw::WindowTitle::new("Waysole", "");
     content_header.set_title_widget(Some(&content_title));
-    content_header.pack_end(&make_primary_menu_button(&zoom_label, &config_store));
+    let primary_menu_button = make_primary_menu_button(&zoom_label, &config_store);
+    content_header.pack_end(&primary_menu_button);
     content_toolbar.add_top_bar(&content_header);
     let content_overlay = gtk::Overlay::new();
     content_overlay.add_css_class("terminal-content-overlay");
@@ -359,6 +360,13 @@ fn build_window(app: &adw::Application) {
             })
         },
     });
+    if let Some(popover) = primary_menu_button
+        .popover()
+        .and_downcast::<gtk::PopoverMenu>()
+    {
+        let workspace = workspace.clone();
+        popover.connect_closed(move |_| workspace.focus_active_session());
+    }
     workspace.refresh_active_chrome();
     {
         let settings = gtk::Settings::default().expect("GTK settings unavailable");
@@ -693,8 +701,9 @@ fn register_window_actions(
     let shortcuts_action = gio::SimpleAction::new("shortcuts", None);
     {
         let window = window.clone();
+        let workspace = workspace.clone();
         shortcuts_action.connect_activate(move |_, _| {
-            show_shortcuts_dialog(&window);
+            show_shortcuts_dialog(&window, &workspace);
         });
     }
     window.add_action(&shortcuts_action);
@@ -703,8 +712,9 @@ fn register_window_actions(
     let about_action = gio::SimpleAction::new("about", None);
     {
         let window = window.clone();
+        let workspace = workspace.clone();
         about_action.connect_activate(move |_, _| {
-            show_about_dialog(&window);
+            show_about_dialog(&window, &workspace);
         });
     }
     window.add_action(&about_action);

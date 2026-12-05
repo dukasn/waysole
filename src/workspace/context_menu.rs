@@ -95,7 +95,10 @@ impl WorkspaceController {
         });
         menu.append_section(None, &destructive);
 
-        make_context_popover(anchor, &menu, &actions)
+        let popover = make_context_popover(anchor, &menu, &actions);
+        let controller = self.clone();
+        popover.connect_closed(move |_| controller.focus_active_session());
+        popover
     }
 
     fn append_session_rename(
@@ -296,7 +299,10 @@ impl WorkspaceController {
             menu.append_section(None, &destructive);
         }
 
-        make_context_popover(anchor, &menu, &actions)
+        let popover = make_context_popover(anchor, &menu, &actions);
+        let controller = self.clone();
+        popover.connect_closed(move |_| controller.focus_active_session());
+        popover
     }
 }
 

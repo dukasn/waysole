@@ -17,19 +17,7 @@ impl WorkspaceController {
             self.ui.window_stack.set_visible_child_name("overview");
         } else {
             self.ui.window_stack.set_visible_child_name("main");
-            let pane = {
-                let state = self.state.borrow();
-                state
-                    .groups
-                    .iter()
-                    .find(|group| group.id == state.active_group_id)
-                    .and_then(|group| group.active_session_id)
-                    .and_then(|session_id| state.sessions.get(&session_id))
-                    .map(|session| session.pane.clone())
-            };
-            if let Some(pane) = pane {
-                pane.focus();
-            }
+            self.focus_active_session();
         }
     }
 

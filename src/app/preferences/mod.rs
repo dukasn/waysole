@@ -29,6 +29,10 @@ pub(super) fn show_preferences_dialog(
 ) {
     let dialog = adw::PreferencesDialog::new();
     dialog.set_title("Preferences");
+    {
+        let workspace = workspace.clone();
+        dialog.connect_closed(move |_| workspace.focus_active_session());
+    }
 
     let appearance_page = adw::PreferencesPage::builder()
         .title("Appearance")
