@@ -18,20 +18,6 @@ pub(super) fn make_primary_menu_button(
     zoom_section.append_item(&zoom_item);
     menu.append_section(None, &zoom_section);
 
-    let create_section = gio::Menu::new();
-    create_section.append(Some("New Session"), Some("win.new-session"));
-    create_section.append(Some("New Workspace"), Some("win.new-workspace"));
-    menu.append_section(None, &create_section);
-
-    let view_section = gio::Menu::new();
-    view_section.append(Some("Workspace Overview"), Some("win.tab-overview"));
-    view_section.append(Some("Toggle Sidebar"), Some("win.toggle-sidebar"));
-    view_section.append(
-        Some("Titlebar Overlay"),
-        Some("win.toggle-titlebar-overlay"),
-    );
-    menu.append_section(None, &view_section);
-
     let window_section = gio::Menu::new();
     window_section.append(Some("Fullscreen"), Some("win.fullscreen"));
     menu.append_section(None, &window_section);
