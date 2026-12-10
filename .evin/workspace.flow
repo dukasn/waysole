@@ -23,7 +23,7 @@ tasks:
   dev:
     stage: Test
     description: "Run the development environment"
-    run: WAYSOLE_CONFIG_DIR="$PWD/.cache/dev/config" WAYSOLE_STATE_DIR="$PWD/.cache/dev/state" mise exec -- cargo run
+    run: flatpak-spawn --host toolbox run --container dev sh -lc 'cd "$1" && WAYSOLE_CONFIG_DIR="$PWD/.cache/dev/config" WAYSOLE_STATE_DIR="$PWD/.cache/dev/state" mise exec -- cargo run' sh "$PWD"
   fmt:
     stage: Check
     description: "Check Rust formatting"
