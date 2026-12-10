@@ -228,6 +228,12 @@ impl VtParser {
                         grid.clear_range(0, grid.cells.len());
                         if p0 == 3 {
                             grid.scrollback.clear();
+                            grid.selection = None;
+                            grid.set_viewport_top(0);
+                        } else if grid.viewport_top() >= grid.visible_history_len() {
+                            // Clearing the live screen should reveal its next prompt even
+                            // when scroll-past-end had left the viewport below it.
+                            grid.set_viewport_top(grid.visible_history_len());
                         }
                     }
                     _ => {}

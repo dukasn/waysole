@@ -68,6 +68,40 @@ fn scroll_past_end_has_one_bounded_range_and_keeps_its_anchor() {
 }
 
 #[test]
+fn clearing_a_past_end_view_reveals_the_next_prompt() {
+    let mut grid = TerminalGrid::new(20, 4);
+    fill_history(&mut grid, 15);
+    grid.set_scroll_past_end(true);
+    grid.set_viewport_top(grid.max_viewport_top());
+    assert_eq!(grid.past_end_rows(), 3);
+
+    // A shell clear may send 2J followed by 3J. Both must leave the live
+    // screen visible, including a prompt written at the home position.
+    feed(&mut grid, "\x1b[H\x1b[2Jprompt");
+    assert_eq!(grid.viewport_top(), grid.scrollback.len());
+    assert_eq!(first_row(&grid), "prompt");
+
+    grid.set_viewport_top(grid.max_viewport_top());
+    feed(&mut grid, "\x1b[3J\x1b[Hprompt");
+    assert!(grid.scrollback.is_empty());
+    assert_eq!(grid.viewport_top(), 0);
+    assert_eq!(grid.past_end_rows(), 0);
+    assert_eq!(first_row(&grid), "prompt");
+}
+
+#[test]
+fn clearing_live_screen_does_not_move_a_history_reader() {
+    let mut grid = TerminalGrid::new(20, 4);
+    fill_history(&mut grid, 15);
+    grid.set_viewport_top(2);
+    let selected_row = first_row(&grid);
+
+    feed(&mut grid, "\x1b[H\x1b[2Jnew prompt");
+    assert_eq!(grid.viewport_top(), 2);
+    assert_eq!(first_row(&grid), selected_row);
+}
+
+#[test]
 fn dropping_old_history_keeps_the_viewport_in_range() {
     let mut grid = TerminalGrid::new(20, 4);
     grid.set_max_scrollback(500);
