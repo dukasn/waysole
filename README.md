@@ -4,30 +4,35 @@
   <p>A fast, local-first Wayland terminal workspace built with Rust, GTK4, and libadwaita.</p>
 </div>
 
-![Waysole compact sidebar and Titlebar Overlay Mode](assets/waysole-compact-overlay.png)
+![Waysole expanded sidebar with boxed tiled tabs](assets/waysole-expanded-tiled-tabs.png)
 
 ## Why Waysole?
 
 - **Workspaces & Dual Sidebars** — Switch between an expanded session list and a compact icon rail (`Ctrl+Shift+B`).
 - **Workspace Overview** — Live, palette-colored session previews with drag-and-drop across workspaces (`Ctrl+Shift+O`).
-- **Pinned Sessions** — Drag sessions into the pinned area for one-click access.
+- **Tiled Tabs** — Split a tab side by side or top to bottom, drag a session onto a pane edge, and resize the dividers. Grouped sessions stay connected in boxed sidebar cards and compact rail pills.
+- **Pinned Tabs** — Drag a session into the pinned area for one-click access; splits created inside a pinned session stay grouped under its single pinned button.
 - **Titlebar Overlay Mode** — Full-height terminal viewport with floating window controls (`Ctrl+Shift+H`).
 - **Per-Session Palettes** — Built-in light and dark themes (Solarized, [Catppuccin Latte](https://github.com/catppuccin/alacritty), [Gruvbox Light](https://github.com/morhetz/gruvbox-contrib), [Tokyo Night Day](https://github.com/folke/tokyonight.nvim)) independent of your desktop theme.
 - **Fast & Local-First** — Custom Rust VT/PTY engine, virtualized scrollback, optional session restore, customizable cursors, and IME support.
 
 ## Showcase
 
-| Workspace Overview | Light Palette & Pinned Sessions |
+| Compact Sidebar & Tiled Rail | Workspace Overview |
 | :---: | :---: |
-| ![Workspace Overview](assets/waysole-workspace-overview.png) | ![Light Palette with Expanded Sidebar and Pinned Session](assets/waysole-light-expanded.png) |
+| ![Compact Sidebar and Tiled Rail](assets/waysole-compact-tiled-overlay.png) | ![Workspace Overview](assets/waysole-workspace-overview.png) |
 
-| Per-Session Palettes | Appearance & Palette Preferences |
+| Pinned Sessions | Appearance & Palette Preferences |
 | :---: | :---: |
-| ![Session Palette Picker](assets/waysole-session-palette.png) | ![Preferences Appearance](assets/waysole-preferences-appearance.png) |
+| ![Pinned Session Tile and Context Menu](assets/waysole-pinned-session.png) | ![Preferences Appearance and Palettes](assets/waysole-preferences-appearance.png) |
 
-| Workspace & Scrollback Preferences |
+| Tiled Session Menu | Session Pin & Workspace Actions |
+| :---: | :---: |
+| ![Tiled Session Context Menu](assets/waysole-tiled-context-menu.png) | ![Session Context Menu](assets/waysole-session-context-menu.png) |
+
+| Workspace Icon Picker |
 | :---: |
-| ![Preferences Workspace](assets/waysole-preferences-workspace.png) |
+| ![Workspace Icon Picker](assets/waysole-workspace-icon-picker.png) |
 
 ## Keyboard Shortcuts & Tips
 
@@ -35,13 +40,15 @@
 | --- | --- |
 | `Ctrl+Shift+T` | New session |
 | `Ctrl+Shift+W` | Close active session |
+| `Ctrl+Shift+D` / `Ctrl+Shift+E` | Split side by side / above and below |
+| `Ctrl+Shift+Arrow` | Focus the nearest pane in that direction |
 | `Ctrl+Shift+B` | Toggle compact / expanded sidebar |
 | `Ctrl+Shift+H` | Toggle Titlebar Overlay Mode |
 | `Ctrl+Shift+O` | Toggle Workspace Overview |
 | `Ctrl+Shift+C` / `Ctrl+Shift+V` | Copy / Paste |
 
-- **Right-click anywhere**: Right-click the terminal for Copy/Paste, zoom, and session actions; right-click a session in the sidebar for **Session Palette…**, pinning, or moving between workspaces.
-- **Preferences**: Open **Preferences → Appearance → Chrome & Layout** to toggle **Sidebar Contrast** (match the sidebar to your terminal palette or keep it separated), customize fonts and cursor style, or configure scrollback history.
+- **Right-click anywhere**: Right-click the terminal for Copy/Paste, zoom, and split actions; right-click a session in the sidebar for **Session Palette…**, pinning, moving between workspaces, or ungrouping/moving a tiled tab without closing its sessions.
+- **Preferences & Config**: Open **Preferences → Appearance → Chrome & Layout** to toggle **Sidebar Contrast** (match the sidebar to your terminal palette or keep it separated), customize fonts and cursor style, or configure scrollback history. For direct TOML configuration, see [docs/configuration.md](docs/configuration.md).
 
 ## Getting Started
 
