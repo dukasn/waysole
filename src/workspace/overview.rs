@@ -95,8 +95,6 @@ impl WorkspaceController {
             section.set_vexpand(false);
 
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            header.set_margin_start(4);
-            header.set_margin_end(4);
             header.set_margin_top(2);
             let icon_img = gtk::Image::from_icon_name(&group_icon);
             icon_img.add_css_class("dim-label");
@@ -120,8 +118,7 @@ impl WorkspaceController {
             title_box.append(&count_label);
             header.append(&title_box);
 
-            let add_btn = gtk::Button::with_label("New Session");
-            add_btn.set_icon_name("list-add-symbolic");
+            let add_btn = gtk::Button::from_icon_name("list-add-symbolic");
             add_btn.add_css_class("flat");
             add_btn.set_valign(gtk::Align::Center);
             add_btn.set_tooltip_text(Some("New session in workspace"));
@@ -146,6 +143,7 @@ impl WorkspaceController {
                 tile.add_css_class("card");
                 tile.add_css_class("workspace-session-card");
                 tile.add_css_class(&format!("workspace-session-{session_id}"));
+                tile.set_overflow(gtk::Overflow::Hidden);
                 let theme = pane.preview_theme();
                 overview_css.push_str(&format!(
                     ".workspace-session-card.workspace-session-{session_id} {{ background-color: {}; color: {}; }}\n",
@@ -231,15 +229,8 @@ impl WorkspaceController {
                 preview_label.set_xalign(0.0);
                 preview_label.set_yalign(0.0);
                 preview_label.set_wrap(false);
-                preview_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                preview_label.set_max_width_chars(24);
-                preview_label.set_lines(7);
                 preview_label.set_hexpand(true);
                 preview_label.set_vexpand(true);
-                preview_label.set_margin_start(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_HORIZONTAL);
-                preview_label.set_margin_end(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_HORIZONTAL);
-                preview_label.set_margin_top(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_TOP);
-                preview_label.set_margin_bottom(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_BOTTOM);
                 pane.bind_preview(&preview_label);
                 let controller = self.clone();
                 let preview_button = overview_preview_button(
@@ -252,9 +243,10 @@ impl WorkspaceController {
 
                 let drag = gtk::DragSource::new();
                 drag.set_actions(gtk::gdk::DragAction::MOVE);
+                let persistent_id = self.state.borrow().sessions[&session_id].persistent_id;
                 drag.connect_prepare(move |_, _, _| {
                     Some(gtk::gdk::ContentProvider::for_value(
-                        &(session_id as u64).to_value(),
+                        &persistent_id.to_string().to_value(),
                     ))
                 });
                 let drag_title = title.clone();
@@ -298,7 +290,7 @@ impl WorkspaceController {
             insert_overview_tile(&tiles, &new_tile);
             section.append(&tiles);
 
-            let drop = gtk::DropTarget::new(u64::static_type(), gtk::gdk::DragAction::MOVE);
+            let drop = gtk::DropTarget::new(String::static_type(), gtk::gdk::DragAction::MOVE);
             {
                 let section_ref = section.clone();
                 drop.connect_enter(move |_, _, _| {
@@ -317,8 +309,8 @@ impl WorkspaceController {
                 let controller = self.clone();
                 drop.connect_drop(move |_, value, _, _| {
                     section_ref.remove_css_class("drop-target");
-                    if let Ok(sid) = value.get::<u64>() {
-                        controller.move_session_to_group(sid as usize, group_id);
+                    if let Some(sid) = controller.session_id_from_drag(value) {
+                        controller.move_session_to_group(sid, group_id);
                         return true;
                     }
                     false
@@ -350,7 +342,7 @@ impl WorkspaceController {
                 controller.create_group(None, true);
             });
         }
-        let drop = gtk::DropTarget::new(u64::static_type(), gtk::gdk::DragAction::MOVE);
+        let drop = gtk::DropTarget::new(String::static_type(), gtk::gdk::DragAction::MOVE);
         create_workspace.add_css_class("workspace-create-drop-target");
         create_workspace.add_controller(drop.clone());
         {
@@ -369,9 +361,9 @@ impl WorkspaceController {
             let target = create_workspace.clone();
             move |_, value, _, _| {
                 target.remove_css_class("drop-target");
-                if let Ok(session_id) = value.get::<u64>() {
+                if let Some(session_id) = controller.session_id_from_drag(value) {
                     let group_id = controller.create_empty_group(None, true);
-                    controller.move_session_to_group(session_id as usize, group_id);
+                    controller.move_session_to_group(session_id, group_id);
                     return true;
                 }
                 false

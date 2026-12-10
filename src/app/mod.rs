@@ -3,7 +3,7 @@ use crate::palette::{PALETTES, find_palette};
 use crate::persistence::{AppConfig, SavedWorkspaceState};
 use crate::session::TerminalTheme;
 use crate::ui_tokens::*;
-use crate::workspace::{WorkspaceController, WorkspaceUi};
+use crate::workspace::{TileEdge, WorkspaceController, WorkspaceUi};
 use adw::prelude::*;
 use gtk::gio;
 use std::cell::{Cell, RefCell};
@@ -352,6 +352,9 @@ fn build_window(app: &adw::Application) {
     let _palette_provider = install_palette_css();
     let terminal_theme = Rc::new(RefCell::new(build_terminal_theme(&initial_config)));
     let viewport_tier = Rc::new(Cell::new(ViewportTier::Wide));
+    let narrow_tiling = Rc::new(Cell::new(false));
+    let workspace_for_breakpoints: Rc<RefCell<Option<WorkspaceController>>> =
+        Rc::new(RefCell::new(None));
     let medium_active = Rc::new(Cell::new(false));
     let narrow_active = Rc::new(Cell::new(false));
     let update_breakpoint_tier = {
@@ -361,6 +364,8 @@ fn build_window(app: &adw::Application) {
         let compact_supported = compact_supported.clone();
         let smooth_sidebar = smooth_sidebar.clone();
         let viewport_tier = viewport_tier.clone();
+        let narrow_tiling = narrow_tiling.clone();
+        let workspace_for_breakpoints = workspace_for_breakpoints.clone();
         let medium_active = medium_active.clone();
         let narrow_active = narrow_active.clone();
         let overlay_titlebar = overlay_titlebar.clone();
@@ -380,6 +385,10 @@ fn build_window(app: &adw::Application) {
             };
             if viewport_tier.get() != next_tier {
                 viewport_tier.set(next_tier);
+                narrow_tiling.set(next_tier == ViewportTier::Narrow);
+                if let Some(workspace) = workspace_for_breakpoints.borrow().as_ref() {
+                    workspace.set_narrow_tiling(next_tier == ViewportTier::Narrow);
+                }
                 sync_window_chrome(next_tier == ViewportTier::Narrow);
                 apply_titlebar_overlay(
                     &content_overlay,
@@ -500,7 +509,10 @@ fn build_window(app: &adw::Application) {
                 }
             })
         },
+        narrow_tiling: narrow_tiling.clone(),
     });
+    *workspace_for_breakpoints.borrow_mut() = Some(workspace.clone());
+    workspace.set_narrow_tiling(viewport_tier.get() == ViewportTier::Narrow);
     for menu_button in [
         &expanded_menu_button,
         &compact_menu_button,
@@ -699,6 +711,29 @@ fn register_window_actions(
     }
     window.add_action(&close_session);
     app.set_accels_for_action("win.close-session", &["<Primary><Shift>w"]);
+
+    for (name, edge, accel) in [
+        ("split-right", TileEdge::Right, "<Primary><Shift>d"),
+        ("split-bottom", TileEdge::Bottom, "<Primary><Shift>e"),
+    ] {
+        let action = gio::SimpleAction::new(name, None);
+        let workspace = workspace.clone();
+        action.connect_activate(move |_, _| workspace.split_focused(edge));
+        window.add_action(&action);
+        app.set_accels_for_action(&format!("win.{name}"), &[accel]);
+    }
+    for (name, edge, accel) in [
+        ("focus-pane-left", TileEdge::Left, "<Primary><Shift>Left"),
+        ("focus-pane-right", TileEdge::Right, "<Primary><Shift>Right"),
+        ("focus-pane-up", TileEdge::Top, "<Primary><Shift>Up"),
+        ("focus-pane-down", TileEdge::Bottom, "<Primary><Shift>Down"),
+    ] {
+        let action = gio::SimpleAction::new(name, None);
+        let workspace = workspace.clone();
+        action.connect_activate(move |_, _| workspace.focus_direction(edge));
+        window.add_action(&action);
+        app.set_accels_for_action(&format!("win.{name}"), &[accel]);
+    }
 
     let new_workspace = gio::SimpleAction::new("new-workspace", None);
     {

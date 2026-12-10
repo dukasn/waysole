@@ -14,6 +14,11 @@ pub(super) fn show_shortcuts_dialog(
     for (title, accel) in [
         ("New Session", "Ctrl+Shift+T"),
         ("Close Session", "Ctrl+Shift+W"),
+        (
+            "Split Side by Side / Above-Below",
+            "Ctrl+Shift+D / Ctrl+Shift+E",
+        ),
+        ("Focus Adjacent Pane", "Ctrl+Shift+Arrow"),
         ("Switch to Session 1–9", "Ctrl+1 … Ctrl+9"),
         ("New Workspace", "Ctrl+Shift+G"),
         ("Cycle Workspaces", "Ctrl+Alt+Left / Right"),

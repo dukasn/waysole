@@ -28,9 +28,12 @@ mod context_menu_tests {
     }
 
     fn test_controller() -> WorkspaceController {
+        let tab_view = adw::TabView::new();
+        let content_view_stack = gtk::Stack::new();
+        content_view_stack.add_named(&tab_view, Some("tabs"));
         let ui = WorkspaceUi {
-            tab_view: adw::TabView::new(),
-            content_view_stack: gtk::Stack::new(),
+            tab_view,
+            content_view_stack,
             window_stack: gtk::Stack::new(),
             overview_sections: gtk::Box::new(gtk::Orientation::Vertical, 0),
             toast_overlay: adw::ToastOverlay::new(),
@@ -65,6 +68,7 @@ mod context_menu_tests {
             restore_on_startup: false,
             restore_scrollback: Rc::new(Cell::new(false)),
             on_session_activated: Rc::new(|| {}),
+            narrow_tiling: Rc::new(Cell::new(false)),
         };
         WorkspaceController {
             state: Rc::new(RefCell::new(WorkspaceState {
@@ -73,6 +77,7 @@ mod context_menu_tests {
                 active_group_id: 0,
                 groups: Vec::new(),
                 sessions: HashMap::new(),
+                tabs: HashMap::new(),
             })),
             ui: Rc::new(ui),
             overview_css: gtk::CssProvider::new(),
@@ -345,9 +350,14 @@ mod context_menu_tests {
             .emit_by_name::<Option<gtk::gdk::ContentProvider>>("prepare", &[&0.0_f64, &0.0_f64])
             .expect("drag content missing");
         let value = content
-            .value(u64::static_type())
+            .value(String::static_type())
             .expect("session id missing");
-        assert_eq!(value.get::<u64>().unwrap(), session_id as u64);
+        assert_eq!(
+            value.get::<String>().unwrap(),
+            controller.state.borrow().sessions[&session_id]
+                .persistent_id
+                .to_string()
+        );
 
         let controllers = area.observe_controllers();
         let drop = (0..controllers.n_items())
@@ -360,7 +370,7 @@ mod context_menu_tests {
             .find_map(|controller| controller.downcast::<gtk::DropTarget>().ok())
             .expect("other workspace drop target missing");
         assert!(!other_drop.emit_by_name::<bool>("drop", &[&drop_value, &0.0_f64, &0.0_f64]));
-        let invalid = glib::value::BoxedValue(u64::MAX.to_value());
+        let invalid = glib::value::BoxedValue("invalid-uuid".to_value());
         assert!(!drop.emit_by_name::<bool>("drop", &[&invalid, &0.0_f64, &0.0_f64]));
         assert!(!controller.state.borrow().sessions[&session_id].pinned);
         assert!(drop.emit_by_name::<bool>("drop", &[&drop_value, &0.0_f64, &0.0_f64]));
@@ -449,6 +459,374 @@ mod context_menu_tests {
             button.emit_clicked();
             assert!(activated.get());
         }
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn tiling_and_ungrouping_keep_sessions_and_pages() {
+        gtk::init().expect("GTK initialization failed");
+        adw::init().expect("libadwaita initialization failed");
+        let controller = test_controller();
+        let group =
+            controller.create_group_raw("Workspace".into(), "folder-symbolic".into(), Rgb(0, 0, 0));
+        let first = controller.create_session(group, false);
+        let second = controller.create_session(group, false);
+        let first_tab = controller.state.borrow().sessions[&first].tab_id;
+        let second_tab = controller.state.borrow().sessions[&second].tab_id;
+        assert_ne!(first_tab, second_tab);
+        assert!(controller.tile_session(second, first, TileEdge::Right));
+        let tab_id = controller.state.borrow().sessions[&first].tab_id;
+        assert_eq!(tab_id, controller.state.borrow().sessions[&second].tab_id);
+        assert_eq!(controller.ui.tab_view.n_pages(), 1);
+        let group_row = controller.state.borrow().tabs[&tab_id]
+            .grouped_row
+            .clone()
+            .unwrap();
+        assert!(group_row.has_css_class("tab-group-row"));
+        let root = controller.state.borrow().tabs[&tab_id].root.clone();
+        let paned = root
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Paned>()
+            .unwrap();
+        controller.set_narrow_tiling(true);
+        assert!(paned.shrinks_start_child() && paned.shrinks_end_child());
+        controller.set_narrow_tiling(false);
+        assert!(!controller.ui.narrow_tiling.get());
+        controller.rename_tab(tab_id, "Build".into());
+        controller.set_tab_pinned(tab_id, true);
+        assert_eq!(
+            controller.state.borrow().tabs[&tab_id].name.as_deref(),
+            Some("Build")
+        );
+        controller.ungroup_tab(tab_id);
+        let state = controller.state.borrow();
+        assert_eq!(state.sessions.len(), 2);
+        assert_eq!(state.groups[0].tab_ids.len(), 2);
+        assert!(
+            state.groups[0]
+                .tab_ids
+                .iter()
+                .all(|id| !state.tabs[id].pinned && state.tabs[id].name.is_none())
+        );
+        assert_eq!(controller.ui.tab_view.n_pages(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn pinning_a_tiled_member_detaches_and_pinned_tiling_stays_in_pinned_tile() {
+        gtk::init().expect("GTK initialization failed");
+        adw::init().expect("libadwaita initialization failed");
+        let controller = test_controller();
+        let group =
+            controller.create_group_raw("Workspace".into(), "folder-symbolic".into(), Rgb(0, 0, 0));
+        let first = controller.create_session(group, false);
+        let second = controller.create_session(group, false);
+        let third = controller.create_session(group, false);
+        assert!(controller.tile_session(second, first, TileEdge::Right));
+
+        let grouped_tab = controller.state.borrow().sessions[&first].tab_id;
+        let anchor = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let menu = controller.build_session_menu(second, anchor.upcast_ref());
+        assert!(find_menu_item(menu.upcast_ref(), "Ungroup Tab").is_some());
+        menu.unparent();
+
+        // Compact mode groups unpinned tiled panes inside a single pill container.
+        {
+            let state = controller.state.borrow();
+            let first_compact = &state.sessions[&first].compact_button;
+            let second_compact = &state.sessions[&second].compact_button;
+            assert!(first_compact.get_visible());
+            assert!(second_compact.get_visible());
+            let pill = first_compact.parent().unwrap();
+            assert!(pill.has_css_class("compact-tab-group"));
+            assert_eq!(second_compact.parent().as_ref(), Some(&pill));
+        }
+
+        // Pinning one pane extracts it from the tiled group into its own pinned tile.
+        controller.toggle_pin_session(second);
+        let pinned_tab = {
+            let state = controller.state.borrow();
+            let pinned_tab = state.sessions[&second].tab_id;
+            assert_ne!(pinned_tab, grouped_tab);
+            assert!(state.tabs[&pinned_tab].pinned);
+            assert!(!state.tabs[&grouped_tab].pinned);
+            assert!(state.sessions[&first].expanded_row.get_visible());
+            assert!(!state.sessions[&second].expanded_row.get_visible());
+            assert!(state.sessions[&second].pinned_tile.get_visible());
+            pinned_tab
+        };
+
+        // Tiling another session onto a pinned session keeps both hidden inside that pinned tile.
+        assert!(controller.tile_session(third, second, TileEdge::Bottom));
+        {
+            let state = controller.state.borrow();
+            assert_eq!(state.sessions[&third].tab_id, pinned_tab);
+            assert!(state.tabs[&pinned_tab].pinned);
+            assert!(state.tabs[&pinned_tab].grouped_row.is_none());
+            assert!(!state.sessions[&second].expanded_row.get_visible());
+            assert!(!state.sessions[&third].expanded_row.get_visible());
+            assert!(state.sessions[&second].pinned_tile.get_visible());
+            assert!(!state.sessions[&third].pinned_tile.get_visible());
+            assert!(state.sessions[&second].compact_button.get_visible());
+            assert!(!state.sessions[&third].compact_button.get_visible());
+        }
+
+        // Unpinning returns the tiled group as a headerless boxed-list card in the main list.
+        controller.toggle_pin_session(second);
+        {
+            let state = controller.state.borrow();
+            assert!(!state.tabs[&pinned_tab].pinned);
+            assert!(state.tabs[&pinned_tab].grouped_row.is_some());
+            assert!(state.sessions[&second].expanded_row.get_visible());
+            assert!(state.sessions[&third].expanded_row.get_visible());
+            assert!(!state.sessions[&second].pinned_tile.get_visible());
+            assert!(state.sessions[&second].compact_button.get_visible());
+            assert!(state.sessions[&third].compact_button.get_visible());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn closing_a_group_member_collapses_to_a_single_tab() {
+        gtk::init().expect("GTK initialization failed");
+        adw::init().expect("libadwaita initialization failed");
+        let controller = test_controller();
+        let group =
+            controller.create_group_raw("Workspace".into(), "folder-symbolic".into(), Rgb(0, 0, 0));
+        let first = controller.create_session(group, false);
+        let second = controller.create_session(group, false);
+        assert!(controller.tile_session(second, first, TileEdge::Bottom));
+        let tab = controller.state.borrow().sessions[&first].tab_id;
+        controller.rename_tab(tab, "Temporary".into());
+        controller.close_session(second);
+        let state = controller.state.borrow();
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(state.groups[0].tab_ids, vec![tab]);
+        assert!(state.tabs[&tab].name.is_none());
+        assert!(matches!(state.tabs[&tab].layout, SplitNode::Leaf { .. }));
+        assert_eq!(controller.ui.tab_view.n_pages(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn moving_a_tiled_tab_preserves_its_layout() {
+        gtk::init().expect("GTK initialization failed");
+        adw::init().expect("libadwaita initialization failed");
+        let controller = test_controller();
+        let first_group =
+            controller.create_group_raw("First".into(), "folder-symbolic".into(), Rgb(0, 0, 0));
+        let second_group =
+            controller.create_group_raw("Second".into(), "folder-symbolic".into(), Rgb(0, 0, 0));
+        let first = controller.create_session(first_group, false);
+        let second = controller.create_session(first_group, false);
+        assert!(controller.tile_session(second, first, TileEdge::Right));
+        let tab = controller.state.borrow().sessions[&first].tab_id;
+        controller.move_tab_to_group(tab, second_group);
+        let state = controller.state.borrow();
+        assert_eq!(state.tabs[&tab].group_id, second_group);
+        assert_eq!(state.sessions[&first].group_id, second_group);
+        assert_eq!(state.sessions[&second].group_id, second_group);
+        assert!(state.groups[0].tab_ids.is_empty());
+        assert_eq!(state.groups[1].tab_ids, vec![tab]);
+        assert!(matches!(state.tabs[&tab].layout, SplitNode::Split { .. }));
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn moving_one_member_preserves_the_other_tiled_panes() {
+        gtk::init().expect("GTK initialization failed");
+        adw::init().expect("libadwaita initialization failed");
+        let controller = test_controller();
+        let first_group =
+            controller.create_group_raw("First".into(), "folder-symbolic".into(), Rgb(0, 0, 0));
+        let second_group =
+            controller.create_group_raw("Second".into(), "folder-symbolic".into(), Rgb(0, 0, 0));
+        let first = controller.create_session(first_group, false);
+        let second = controller.create_session(first_group, false);
+        let third = controller.create_session(first_group, false);
+        assert!(controller.tile_session(second, first, TileEdge::Right));
+        assert!(controller.tile_session(third, second, TileEdge::Bottom));
+        let original_tab = controller.state.borrow().sessions[&first].tab_id;
+        controller.move_session_to_group(second, first_group);
+        assert_eq!(
+            controller.state.borrow().sessions[&second].tab_id,
+            original_tab
+        );
+        controller.move_session_to_group(second, second_group);
+        let state = controller.state.borrow();
+        assert_eq!(state.sessions[&first].tab_id, original_tab);
+        assert_eq!(state.sessions[&third].tab_id, original_tab);
+        assert_ne!(state.sessions[&second].tab_id, original_tab);
+        assert!(matches!(
+            state.tabs[&original_tab].layout,
+            SplitNode::Split { .. }
+        ));
+        assert_eq!(state.sessions[&second].group_id, second_group);
+        assert_eq!(state.groups[0].tab_ids, vec![original_tab]);
+        assert_eq!(state.groups[1].tab_ids.len(), 1);
+        assert_eq!(controller.ui.tab_view.n_pages(), 2);
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn restored_group_reuses_existing_panes_and_focus() {
+        gtk::init().expect("GTK initialization failed");
+        adw::init().expect("libadwaita initialization failed");
+        let controller = test_controller();
+        let group =
+            controller.create_group_raw("Work".into(), "folder-symbolic".into(), Rgb(0, 0, 0));
+        let first = controller.create_session(group, false);
+        let second = controller.create_session(group, false);
+        let state = controller.state.borrow();
+        let first_uuid = state.sessions[&first].persistent_id;
+        let second_uuid = state.sessions[&second].persistent_id;
+        let first_pane = state.sessions[&first].pane.clone();
+        drop(state);
+        let tab_id = Uuid::new_v4();
+        let saved = SavedTab {
+            id: tab_id,
+            name: Some("Saved".into()),
+            pinned: true,
+            focused_session_id: second_uuid,
+            layout: SplitNode::Split {
+                orientation: SplitOrientation::Vertical,
+                ratio: 0.35,
+                first: Box::new(SplitNode::Leaf {
+                    session_id: first_uuid,
+                }),
+                second: Box::new(SplitNode::Leaf {
+                    session_id: second_uuid,
+                }),
+            },
+        };
+        controller.restore_group_tabs(group, &[saved]);
+        let state = controller.state.borrow();
+        assert_eq!(state.groups[0].tab_ids, vec![tab_id]);
+        assert_eq!(state.sessions[&first].tab_id, tab_id);
+        assert_eq!(state.sessions[&second].tab_id, tab_id);
+        assert!(Rc::ptr_eq(&first_pane, &state.sessions[&first].pane));
+        assert_eq!(state.tabs[&tab_id].focused_session_id, second_uuid);
+        assert_eq!(state.tabs[&tab_id].name.as_deref(), Some("Saved"));
+        assert_eq!(controller.ui.tab_view.n_pages(), 1);
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn edge_drop_tiles_and_directional_focus_uses_mapped_geometry() {
+        gtk::init().expect("GTK initialization failed");
+        adw::init().expect("libadwaita initialization failed");
+        let controller = test_controller();
+        let group =
+            controller.create_group_raw("Workspace".into(), "folder-symbolic".into(), Rgb(0, 0, 0));
+        let first = controller.create_session(group, false);
+        let second = controller.create_session(group, false);
+        let window = gtk::Window::new();
+        window.set_default_size(820, 620);
+        window.set_child(Some(&controller.ui.content_view_stack));
+        window.present();
+        controller.select_session(group, first);
+        let context = glib::MainContext::default();
+        while context.pending() {
+            context.iteration(false);
+        }
+        let overlay = controller.state.borrow().sessions[&first]
+            .pane
+            .widget()
+            .parent()
+            .unwrap()
+            .downcast::<gtk::Overlay>()
+            .unwrap();
+        assert!(overlay.width() > 0);
+        let controllers = overlay.observe_controllers();
+        let drop = (0..controllers.n_items())
+            .filter_map(|i| controllers.item(i))
+            .find_map(|c| c.downcast::<gtk::DropTarget>().ok())
+            .unwrap();
+        let id = controller.state.borrow().sessions[&second]
+            .persistent_id
+            .to_string();
+        let value = glib::value::BoxedValue(id.to_value());
+        assert!(drop.emit_by_name::<bool>(
+            "drop",
+            &[
+                &value,
+                &(overlay.width() as f64 * 0.9),
+                &(overlay.height() as f64 * 0.5)
+            ]
+        ));
+        while context.pending() {
+            context.iteration(false);
+        }
+        assert_eq!(controller.ui.tab_view.n_pages(), 1);
+        controller.select_session(group, first);
+        let deadline = std::time::Instant::now() + Duration::from_millis(600);
+        while std::time::Instant::now() < deadline {
+            while context.pending() {
+                context.iteration(false);
+            }
+            if controller.state.borrow().sessions[&second]
+                .pane
+                .widget()
+                .width()
+                > 0
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        assert!(
+            controller.state.borrow().sessions[&second]
+                .pane
+                .widget()
+                .width()
+                > 0
+        );
+        let tab_id = controller.state.borrow().sessions[&first].tab_id;
+        let paned = controller.state.borrow().tabs[&tab_id]
+            .root
+            .first_child()
+            .unwrap()
+            .downcast::<gtk::Paned>()
+            .unwrap();
+        let original_span = paned.width();
+        paned.set_position(1);
+        let first_min = controller.state.borrow().sessions[&first]
+            .pane
+            .minimum_tile_size()
+            .0;
+        assert!(paned.position() >= first_min);
+        controller.set_narrow_tiling(true);
+        paned.set_position(1);
+        assert!(paned.position() < first_min);
+        controller.set_narrow_tiling(false);
+        paned.set_position(1);
+        assert!(paned.position() >= first_min);
+        paned.set_position(original_span / 3);
+        let saved_ratio = match controller.state.borrow().tabs[&tab_id].layout {
+            SplitNode::Split { ratio, .. } => ratio,
+            _ => panic!("drop did not produce a split"),
+        };
+        assert!((saved_ratio - 1.0 / 3.0).abs() < 0.03);
+        window.set_default_size(940, 620);
+        let deadline = std::time::Instant::now() + Duration::from_millis(600);
+        while std::time::Instant::now() < deadline {
+            while context.pending() {
+                context.iteration(false);
+            }
+            if paned.width() != original_span {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        assert_ne!(paned.width(), original_span);
+        assert!((paned.position() as f64 / paned.width() as f64 - saved_ratio).abs() < 0.03);
+        controller.focus_direction(TileEdge::Right);
+        assert_eq!(
+            controller.state.borrow().groups[0].active_session_id,
+            Some(second)
+        );
+        window.close();
     }
 
     #[test]
@@ -555,19 +933,19 @@ mod context_menu_tests {
                     tile.append(&row);
                     let preview_text = if count == 2 {
                         "A short preview"
+                    } else if index == 1 {
+                        "terminal::view::tests::resize_and_restore_preserve_a_valid_viewport\nterminal::view::tests::scrolling_up_stays_at_the_selected_history_row\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"
                     } else {
-                        "A very long terminal line that should not change preview sizes\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7"
+                        "A very long terminal line that should not change preview sizes\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8"
                     };
                     let label = gtk::Label::new(Some(preview_text));
                     label.add_css_class("monospace");
                     label.add_css_class("workspace-session-preview");
-                    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    label.set_max_width_chars(24);
-                    label.set_lines(7);
-                    label.set_margin_start(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_HORIZONTAL);
-                    label.set_margin_end(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_HORIZONTAL);
-                    label.set_margin_top(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_TOP);
-                    label.set_margin_bottom(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_BOTTOM);
+                    label.set_halign(gtk::Align::Fill);
+                    label.set_valign(gtk::Align::Start);
+                    label.set_xalign(0.0);
+                    label.set_yalign(0.0);
+                    label.set_wrap(false);
                     tile.append(&overview_preview_button(&label, title, true, || {}));
                     insert_overview_tile(&tiles, &tile);
                 }
@@ -606,6 +984,21 @@ mod context_menu_tests {
             );
             assert_eq!(card.allocation().width(), new_card.allocation().width());
             assert_eq!(card.allocation().height(), new_card.allocation().height());
+            for index in 0..7 {
+                let tile = flows[1]
+                    .child_at_index(index)
+                    .unwrap()
+                    .child()
+                    .and_downcast::<adw::Clamp>()
+                    .unwrap()
+                    .child()
+                    .unwrap();
+                assert_eq!(
+                    tile.allocation().width(),
+                    WORKSPACE_OVERVIEW_SESSION_CARD_WIDTH
+                );
+                assert_eq!(tile.allocation().height(), card.allocation().height());
+            }
             let long_card = other
                 .child()
                 .and_downcast::<adw::Clamp>()

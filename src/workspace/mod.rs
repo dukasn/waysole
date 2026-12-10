@@ -2,8 +2,9 @@ use crate::color::Rgb;
 use crate::context_menu::{append_context_action, attach_context_menu, make_context_popover};
 use crate::palette::{PALETTES, find_palette};
 use crate::persistence::{
-    SavedGroup, SavedSession, SavedWorkspaceState, array_to_rgb, load_scrollback_zst,
-    remove_scrollback_zst, rgb_to_array, save_scrollback_zst,
+    SavedGroup, SavedSession, SavedTab, SavedWorkspaceState, SessionId, SplitNode,
+    SplitOrientation, TabId, array_to_rgb, load_scrollback_zst, remove_scrollback_zst,
+    rgb_to_array, save_scrollback_zst,
 };
 use crate::session::{SessionEvent, TerminalSessionPane, TerminalTheme};
 use crate::ui_tokens::*;
@@ -13,6 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
+use uuid::Uuid;
 
 const WORKSPACE_PRESETS: [(&str, Rgb); 5] = [
     ("view-grid-symbolic", Rgb(25, 26, 31)),
@@ -60,6 +62,8 @@ fn chrome_backgrounds(
 
 pub struct SessionEntry {
     pub id: usize,
+    pub persistent_id: SessionId,
+    pub tab_id: TabId,
     pub snapshot_id: String,
     pub group_id: usize,
     pub title: String,
@@ -72,6 +76,7 @@ pub struct SessionEntry {
     pub tab_page: adw::TabPage,
     pub expanded_row: adw::ActionRow,
     pub row_icon: gtk::Image,
+    pub pane_focus_dot: gtk::Box,
     pub shortcut_badge: gtk::Label,
     pub pinned_tile: gtk::ToggleButton,
     pub pinned_tile_icon: gtk::Image,
@@ -85,6 +90,7 @@ pub struct WorkspaceGroup {
     pub default_bg: Rgb,
     pub active_session_id: Option<usize>,
     pub session_ids: Vec<usize>,
+    pub tab_ids: Vec<TabId>,
     pub expanded_page: gtk::Box,
     pub pinned_flow: gtk::FlowBox,
     pub pinned_empty: gtk::Label,
@@ -117,6 +123,20 @@ pub struct WorkspaceUi {
     pub restore_on_startup: bool,
     pub restore_scrollback: Rc<Cell<bool>>,
     pub on_session_activated: Rc<dyn Fn()>,
+    pub narrow_tiling: Rc<Cell<bool>>,
+}
+
+pub struct SessionTab {
+    pub id: TabId,
+    pub group_id: usize,
+    pub name: Option<String>,
+    pub pinned: bool,
+    pub focused_session_id: SessionId,
+    pub layout: SplitNode,
+    pub page: adw::TabPage,
+    pub root: gtk::Box,
+    pub representative: usize,
+    pub grouped_row: Option<gtk::ListBoxRow>,
 }
 
 struct WorkspaceState {
@@ -125,6 +145,7 @@ struct WorkspaceState {
     active_group_id: usize,
     groups: Vec<WorkspaceGroup>,
     sessions: HashMap<usize, SessionEntry>,
+    tabs: HashMap<TabId, SessionTab>,
 }
 
 mod context_menu;
@@ -132,8 +153,10 @@ mod groups;
 mod overview;
 mod session_actions;
 mod sessions;
+mod tabs;
 mod widgets;
 
+pub(crate) use tabs::TileEdge;
 use widgets::*;
 
 /// Manages workspaces (groups), tab sessions, and synchronized sidebar/content transitions.
@@ -161,6 +184,7 @@ impl WorkspaceController {
                 active_group_id: 0,
                 groups: Vec::new(),
                 sessions: HashMap::new(),
+                tabs: HashMap::new(),
             })),
             ui: Rc::new(ui),
             overview_css,
@@ -192,17 +216,25 @@ impl WorkspaceController {
                     saved_group.icon.clone(),
                     array_to_rgb(saved_group.default_bg),
                 );
-                let mut created_sids = Vec::with_capacity(saved_group.sessions.len());
-                for saved_session in &saved_group.sessions {
+                let mut group_session_ids = Vec::new();
+                for tab in &saved_group.tabs {
+                    tab.layout.leaves(&mut group_session_ids);
+                }
+                for session_uuid in group_session_ids {
+                    let Some(saved_session) = saved.sessions.iter().find(|s| s.id == session_uuid)
+                    else {
+                        continue;
+                    };
                     let sid = self.create_session_raw(
                         gid,
+                        Some(saved_session.id),
                         saved_session.snapshot_id.clone(),
                         saved_session.title.clone(),
                         saved_session.icon.clone(),
                         saved_session.cwd.clone(),
                         saved_session.bg_override.map(array_to_rgb),
                         normalize_palette_id(saved_session.palette_override.clone()),
-                        saved_session.pinned,
+                        false,
                         false,
                     );
                     if restore_scroll
@@ -212,10 +244,11 @@ impl WorkspaceController {
                     {
                         entry.pane.restore_snapshot_bytes(&bytes);
                     }
-                    created_sids.push(sid);
+                    let _ = sid;
                 }
-                if let Some(active_idx) = saved_group.active_session_index
-                    && let Some(&sid) = created_sids.get(active_idx)
+                self.restore_group_tabs(gid, &saved_group.tabs);
+                if let Some(active_uuid) = saved_group.active_session_id
+                    && let Some(sid) = self.session_by_uuid(active_uuid)
                     && let Some(group) = self
                         .state
                         .borrow_mut()
@@ -251,35 +284,50 @@ impl WorkspaceController {
                 .groups
                 .iter()
                 .map(|group| {
-                    let active_session_index = group
+                    let active_session_id = group
                         .active_session_id
-                        .and_then(|aid| group.session_ids.iter().position(|&sid| sid == aid));
-                    let sessions = group
-                        .session_ids
+                        .and_then(|id| state.sessions.get(&id))
+                        .map(|s| s.persistent_id);
+                    let tabs = group
+                        .tab_ids
                         .iter()
-                        .filter_map(|sid| state.sessions.get(sid))
-                        .map(|s| SavedSession {
-                            snapshot_id: s.snapshot_id.clone(),
-                            title: s.title.clone(),
-                            icon: s.icon.clone(),
-                            cwd: s.cwd.clone(),
-                            bg_override: s.bg_override.map(rgb_to_array),
-                            palette_override: s.palette_override.clone(),
-                            pinned: s.pinned,
+                        .filter_map(|id| state.tabs.get(id))
+                        .map(|tab| SavedTab {
+                            id: tab.id,
+                            name: tab.name.clone(),
+                            pinned: tab.pinned,
+                            focused_session_id: tab.focused_session_id,
+                            layout: tab.layout.clone(),
                         })
                         .collect();
                     SavedGroup {
                         name: group.name.clone(),
                         icon: group.icon.clone(),
                         default_bg: rgb_to_array(group.default_bg),
-                        active_session_index,
-                        sessions,
+                        active_session_id,
+                        tabs,
                     }
+                })
+                .collect();
+            let sessions = state
+                .groups
+                .iter()
+                .flat_map(|group| group.session_ids.iter())
+                .filter_map(|id| state.sessions.get(id))
+                .map(|s| SavedSession {
+                    id: s.persistent_id,
+                    snapshot_id: s.snapshot_id.clone(),
+                    title: s.title.clone(),
+                    icon: s.icon.clone(),
+                    cwd: s.cwd.clone(),
+                    bg_override: s.bg_override.map(rgb_to_array),
+                    palette_override: s.palette_override.clone(),
                 })
                 .collect();
             SavedWorkspaceState {
                 active_group_index,
                 groups,
+                sessions,
             }
         };
         snapshot.save();
@@ -324,11 +372,8 @@ impl WorkspaceController {
         SavedWorkspaceState::clear();
         let (groups, pages) = {
             let mut state = self.state.borrow_mut();
-            let pages: Vec<adw::TabPage> = state
-                .sessions
-                .drain()
-                .map(|(_, entry)| entry.tab_page)
-                .collect();
+            let pages: Vec<adw::TabPage> = state.tabs.drain().map(|(_, tab)| tab.page).collect();
+            state.sessions.clear();
             let groups = std::mem::take(&mut state.groups);
             state.next_group_id = 1;
             state.next_session_id = 1;
@@ -440,10 +485,16 @@ impl WorkspaceController {
             let found = {
                 let state = controller.state.borrow();
                 state
-                    .sessions
+                    .tabs
                     .values()
-                    .find(|session| session.tab_page == page)
-                    .map(|session| (session.id, session.group_id))
+                    .find(|tab| tab.page == page)
+                    .and_then(|tab| {
+                        state
+                            .sessions
+                            .values()
+                            .find(|s| s.persistent_id == tab.focused_session_id)
+                            .map(|session| (session.id, session.group_id))
+                    })
             };
             if let Some((session_id, group_id)) = found {
                 controller.select_session(group_id, session_id);

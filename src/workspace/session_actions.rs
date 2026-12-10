@@ -15,7 +15,6 @@ impl WorkspaceController {
                 return;
             };
             session.title = new_title.clone();
-            session.tab_page.set_title(&new_title);
             session.expanded_row.set_title(&new_title);
             let tip = format!("{new_title} — {}", session.cwd);
             session.expanded_row.set_tooltip_text(Some(&tip));
@@ -38,6 +37,24 @@ impl WorkspaceController {
             self.ui.content_title.set_title(&title);
             self.ui.content_title.set_subtitle(&subtitle);
         }
+        let tab_info = self
+            .state
+            .borrow()
+            .sessions
+            .get(&session_id)
+            .map(|s| (s.tab_id, s.group_id));
+        if let Some((tab_id, group_id)) = tab_info {
+            self.refresh_tab_title(tab_id);
+            let grouped = self
+                .state
+                .borrow()
+                .tabs
+                .get(&tab_id)
+                .is_some_and(|tab| !matches!(tab.layout, SplitNode::Leaf { .. }));
+            if grouped {
+                self.refresh_tab_sidebar(group_id);
+            }
+        }
         self.refresh_overview_if_open();
         self.mark_dirty();
     }
@@ -55,6 +72,16 @@ impl WorkspaceController {
             session.row_icon.set_icon_name(Some(new_icon));
             session.pinned_tile_icon.set_icon_name(Some(new_icon));
             session.compact_button.set_icon_name(new_icon);
+        }
+        let tab_info = self
+            .state
+            .borrow()
+            .sessions
+            .get(&session_id)
+            .map(|s| (s.tab_id, s.group_id));
+        if let Some((tab_id, group_id)) = tab_info {
+            self.refresh_tab_title(tab_id);
+            self.refresh_tab_sidebar(group_id);
         }
         self.refresh_overview_if_open();
         self.mark_dirty();
@@ -89,14 +116,24 @@ impl WorkspaceController {
     }
 
     pub fn toggle_pin_session(&self, session_id: usize) {
-        let pinned = {
+        let tab_info = {
             let state = self.state.borrow();
             let Some(session) = state.sessions.get(&session_id) else {
                 return;
             };
-            !session.pinned
+            state
+                .tabs
+                .get(&session.tab_id)
+                .map(|tab| (tab.id, tab.pinned))
         };
-        self.set_session_pinned(session_id, pinned);
+        let Some((tab_id, pinned)) = tab_info else {
+            return;
+        };
+        if pinned {
+            self.set_tab_pinned(tab_id, false);
+        } else {
+            self.set_session_pinned(session_id, true);
+        }
     }
 
     pub(super) fn pin_dropped_session(&self, group_id: usize, session_id: usize) -> bool {
@@ -115,83 +152,137 @@ impl WorkspaceController {
     }
 
     pub(super) fn set_session_pinned(&self, session_id: usize, pinned: bool) {
-        let group_id = {
-            let mut state = self.state.borrow_mut();
-            let active_group_id = state.active_group_id;
-            let Some(session) = state.sessions.get_mut(&session_id) else {
+        let info = {
+            let state = self.state.borrow();
+            let Some(session) = state.sessions.get(&session_id) else {
                 return;
             };
-            if session.pinned == pinned {
-                return;
-            }
-            self.syncing.set(true);
-            session.pinned = pinned;
-            session.pinned_tile.set_visible(pinned);
-            session.expanded_row.set_visible(!pinned);
-            let group_id = session.group_id;
-            let tile = session.pinned_tile.clone();
-            let row = session.expanded_row.clone();
-            let group = state.groups.iter().find(|group| group.id == group_id);
-            if let Some(group) = group
-                && active_group_id == group_id
-                && group.active_session_id == Some(session_id)
-            {
-                tile.set_active(pinned);
-                if pinned {
-                    group.expanded_list.unselect_all();
-                } else {
-                    group.expanded_list.select_row(Some(&row));
-                }
-            }
-            self.syncing.set(false);
-            group_id
+            state.tabs.get(&session.tab_id).map(|tab| {
+                (
+                    tab.id,
+                    tab.pinned,
+                    !matches!(tab.layout, SplitNode::Leaf { .. }),
+                )
+            })
         };
-        self.refresh_pinned_visibility(group_id);
-        self.refresh_session_badges(group_id);
-        self.mark_dirty();
+        let Some((tab_id, already_pinned, grouped)) = info else {
+            return;
+        };
+        if pinned && already_pinned {
+            return;
+        }
+        if pinned && grouped {
+            self.detach_session_to_tab(session_id);
+        }
+        let target_tab = if pinned && grouped {
+            self.state
+                .borrow()
+                .sessions
+                .get(&session_id)
+                .map(|s| s.tab_id)
+        } else {
+            Some(tab_id)
+        };
+        if let Some(target_tab) = target_tab {
+            self.set_tab_pinned(target_tab, pinned);
+        }
     }
 
     pub(super) fn refresh_pinned_visibility(&self, group_id: usize) {
-        let state = self.state.borrow();
-        let Some(group) = state.groups.iter().find(|g| g.id == group_id) else {
-            return;
+        let snapshot = {
+            let state = self.state.borrow();
+            let Some(group) = state.groups.iter().find(|g| g.id == group_id) else {
+                return;
+            };
+            let any_pinned = group
+                .tab_ids
+                .iter()
+                .any(|id| state.tabs.get(id).is_some_and(|t| t.pinned));
+            let pinned_reps: Vec<gtk::ToggleButton> = group
+                .tab_ids
+                .iter()
+                .filter_map(|id| state.tabs.get(id))
+                .filter(|tab| tab.pinned)
+                .filter_map(|tab| state.sessions.get(&tab.representative))
+                .map(|s| s.compact_button.clone())
+                .collect();
+            let unpinned_tabs: Vec<Vec<gtk::ToggleButton>> = group
+                .tab_ids
+                .iter()
+                .filter_map(|id| state.tabs.get(id))
+                .filter(|tab| !tab.pinned)
+                .map(|tab| {
+                    let mut ids = Vec::new();
+                    tab.layout.leaves(&mut ids);
+                    ids.iter()
+                        .filter_map(|uuid| {
+                            state
+                                .sessions
+                                .values()
+                                .find(|s| s.persistent_id == *uuid)
+                                .map(|s| s.compact_button.clone())
+                        })
+                        .collect()
+                })
+                .collect();
+            let all_buttons: Vec<gtk::ToggleButton> = group
+                .session_ids
+                .iter()
+                .filter_map(|sid| state.sessions.get(sid))
+                .map(|s| s.compact_button.clone())
+                .collect();
+            (
+                group.pinned_flow.clone(),
+                group.pinned_empty.clone(),
+                group.pinned_separator.clone(),
+                group.compact_list.clone(),
+                group.compact_pinned_separator.clone(),
+                any_pinned,
+                pinned_reps,
+                unpinned_tabs,
+                all_buttons,
+            )
         };
-        let any_pinned = group
-            .session_ids
-            .iter()
-            .filter_map(|sid| state.sessions.get(sid))
-            .any(|s| s.pinned);
-        group.pinned_flow.set_visible(any_pinned);
-        group.pinned_empty.set_visible(!any_pinned);
-        group.pinned_separator.set_visible(true);
-        let mut previous: Option<gtk::Widget> = None;
-        for session in group
-            .session_ids
-            .iter()
-            .filter_map(|sid| state.sessions.get(sid))
-            .filter(|session| session.pinned)
-        {
-            group
-                .compact_list
-                .reorder_child_after(&session.compact_button, previous.as_ref());
-            previous = Some(session.compact_button.clone().upcast());
+        let (
+            pinned_flow,
+            pinned_empty,
+            pinned_separator,
+            compact_list,
+            compact_pinned_separator,
+            any_pinned,
+            pinned_reps,
+            unpinned_tabs,
+            all_buttons,
+        ) = snapshot;
+
+        pinned_flow.set_visible(any_pinned);
+        pinned_empty.set_visible(!any_pinned);
+        pinned_separator.set_visible(true);
+
+        for button in &all_buttons {
+            remove_from_box_parent(button);
         }
-        group
-            .compact_list
-            .reorder_child_after(&group.compact_pinned_separator, previous.as_ref());
-        previous = Some(group.compact_pinned_separator.clone().upcast());
-        for session in group
-            .session_ids
-            .iter()
-            .filter_map(|sid| state.sessions.get(sid))
-            .filter(|session| !session.pinned)
-        {
-            group
-                .compact_list
-                .reorder_child_after(&session.compact_button, previous.as_ref());
-            previous = Some(session.compact_button.clone().upcast());
+        while let Some(child) = compact_list.first_child() {
+            compact_list.remove(&child);
         }
-        group.compact_pinned_separator.set_visible(any_pinned);
+        for button in pinned_reps {
+            compact_list.append(&button);
+        }
+        compact_pinned_separator.set_visible(any_pinned);
+        compact_list.append(&compact_pinned_separator);
+        for members in unpinned_tabs {
+            if members.len() > 1 {
+                let pill = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                pill.add_css_class("compact-tab-group");
+                pill.set_halign(gtk::Align::Center);
+                for button in members {
+                    pill.append(&button);
+                }
+                compact_list.append(&pill);
+            } else if let Some(button) = members.into_iter().next() {
+                compact_list.append(&button);
+            }
+        }
     }
 
     pub(super) fn refresh_session_badges(&self, group_id: usize) {
@@ -212,6 +303,32 @@ impl WorkspaceController {
     }
 
     pub fn move_session_to_group(&self, session_id: usize, target_group_id: usize) {
+        if self
+            .state
+            .borrow()
+            .sessions
+            .get(&session_id)
+            .is_some_and(|session| session.group_id == target_group_id)
+        {
+            return;
+        }
+        let tab_id = self
+            .state
+            .borrow()
+            .sessions
+            .get(&session_id)
+            .map(|s| s.tab_id);
+        if let Some(tab_id) = tab_id {
+            let grouped = self
+                .state
+                .borrow()
+                .tabs
+                .get(&tab_id)
+                .is_some_and(|tab| !matches!(tab.layout, SplitNode::Leaf { .. }));
+            if grouped {
+                self.detach_session_to_tab(session_id);
+            }
+        }
         let move_info = {
             let mut state = self.state.borrow_mut();
             let Some(entry) = state.sessions.get(&session_id) else {
@@ -224,12 +341,15 @@ impl WorkspaceController {
             let row = entry.expanded_row.clone();
             let pinned_tile = entry.pinned_tile.clone();
             let compact_button = entry.compact_button.clone();
+            let tab_id = entry.tab_id;
 
             let mut replacement_id = None;
             if let Some(old_group) = state.groups.iter_mut().find(|g| g.id == old_group_id) {
-                old_group.pinned_flow.remove(&pinned_tile);
+                remove_pinned_session(&old_group.pinned_flow, &pinned_tile);
+                old_group.expanded_list.unselect_row(&row);
                 old_group.expanded_list.remove(&row);
-                old_group.compact_list.remove(&compact_button);
+                remove_from_box_parent(&compact_button);
+                old_group.tab_ids.retain(|id| *id != tab_id);
                 if let Some(pos) = old_group
                     .session_ids
                     .iter()
@@ -251,7 +371,11 @@ impl WorkspaceController {
                 target_group.expanded_list.append(&row);
                 target_group.compact_list.append(&compact_button);
                 target_group.session_ids.push(session_id);
+                target_group.tab_ids.push(tab_id);
                 target_group.active_session_id = Some(session_id);
+            }
+            if let Some(tab) = state.tabs.get_mut(&tab_id) {
+                tab.group_id = target_group_id;
             }
 
             if let Some(entry) = state.sessions.get_mut(&session_id) {
@@ -265,6 +389,8 @@ impl WorkspaceController {
         };
 
         let (old_group_id, should_select) = move_info;
+        self.refresh_tab_sidebar(old_group_id);
+        self.refresh_tab_sidebar(target_group_id);
         self.refresh_pinned_visibility(old_group_id);
         self.refresh_pinned_visibility(target_group_id);
         self.refresh_session_badges(old_group_id);

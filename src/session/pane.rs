@@ -574,6 +574,20 @@ impl TerminalSessionPane {
         self.root.upcast_ref()
     }
 
+    pub fn connect_focus(&self, callback: impl Fn() + 'static) {
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_enter(move |_| callback());
+        self.area.add_controller(focus);
+    }
+
+    pub fn minimum_tile_size(&self) -> (i32, i32) {
+        let (cell_w, cell_h) = self.area.imp().cell_metrics.get();
+        (
+            ((cell_w.max(6.0) * 10.0) + 16.0).ceil() as i32,
+            ((cell_h.max(10.0) * 4.0) + 8.0).ceil() as i32,
+        )
+    }
+
     pub fn focus(&self) {
         if self.area.is_mapped() {
             self.area.grab_focus();

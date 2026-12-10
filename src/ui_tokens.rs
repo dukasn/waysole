@@ -42,8 +42,12 @@ pub(crate) const SIDEBAR_CONTROL_SIZE: i32 = 31;
 pub(crate) const SIDEBAR_SESSION_CLOSE_SIZE: i32 = 25;
 /// Corner radius shared by session rows and sidebar buttons, applied by GTK CSS.
 pub(crate) const SIDEBAR_CONTROL_RADIUS: u32 = 7;
+/// Corner radius for boxed-list tab group cards in the expanded sidebar.
+pub(crate) const SIDEBAR_TAB_GROUP_RADIUS: u32 = 11;
 /// Minimum height of expanded session rows and their content box, applied by GTK CSS.
 pub(crate) const SIDEBAR_SESSION_ROW_HEIGHT: i32 = 29;
+/// Minimum height of session rows inside a boxed-list tab group.
+pub(crate) const SIDEBAR_TAB_GROUP_ROW_HEIGHT: i32 = 32;
 /// Vertical margin around each expanded session row, applied by GTK CSS.
 pub(crate) const SIDEBAR_SESSION_ROW_VERTICAL_MARGIN: i32 = 2;
 /// Horizontal inset of expanded session row backgrounds, applied by GTK CSS.

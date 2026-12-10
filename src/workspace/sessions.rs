@@ -47,6 +47,7 @@ impl WorkspaceController {
         };
         let sid = self.create_session_raw(
             group_id,
+            None,
             String::new(),
             title,
             "utilities-terminal-symbolic".to_string(),
@@ -64,6 +65,7 @@ impl WorkspaceController {
     pub(super) fn create_session_raw(
         &self,
         group_id: usize,
+        persistent_id: Option<SessionId>,
         snapshot_id: String,
         title: String,
         icon: String,
@@ -79,6 +81,8 @@ impl WorkspaceController {
             state.next_session_id += 1;
             id
         };
+        let persistent_id = persistent_id.unwrap_or_else(Uuid::new_v4);
+        let tab_id = Uuid::new_v4();
         let snapshot_id = if snapshot_id.is_empty() {
             let ms = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -102,8 +106,15 @@ impl WorkspaceController {
                 }
             },
         ));
+        pane.connect_focus({
+            let controller = self.clone();
+            move || controller.on_pane_focused(session_id)
+        });
         pane.set_palette_override(palette_override.clone());
-        let tab_page = self.ui.tab_view.append(pane.widget());
+        let tab_root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        tab_root.set_hexpand(true);
+        tab_root.set_vexpand(true);
+        let tab_page = self.ui.tab_view.append(&tab_root);
         tab_page.set_title(&title);
         tab_page.set_icon(Some(&gtk::gio::ThemedIcon::new(&icon)));
 
@@ -116,6 +127,12 @@ impl WorkspaceController {
         expanded_row.add_prefix(&row_icon);
         expanded_row.set_activatable(true);
         expanded_row.set_visible(!pinned);
+
+        let pane_focus_dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        pane_focus_dot.add_css_class("pane-focus-dot");
+        pane_focus_dot.set_valign(gtk::Align::Center);
+        pane_focus_dot.set_visible(false);
+        expanded_row.add_suffix(&pane_focus_dot);
 
         let shortcut_badge = gtk::Label::new(None);
         shortcut_badge.add_css_class("session-index-badge");
@@ -145,7 +162,7 @@ impl WorkspaceController {
             drag.set_actions(gtk::gdk::DragAction::MOVE);
             drag.connect_prepare(move |_, _, _| {
                 Some(gtk::gdk::ContentProvider::for_value(
-                    &(session_id as u64).to_value(),
+                    &persistent_id.to_string().to_value(),
                 ))
             });
             let controller = self.clone();
@@ -162,6 +179,7 @@ impl WorkspaceController {
 
         let (pinned_tile, pinned_tile_icon) = pinned_session_button(&title, &cwd, &icon);
         pinned_tile.set_visible(pinned);
+        self.attach_singleton_drag(&pinned_tile, session_id, persistent_id);
         {
             let controller = self.clone();
             pinned_tile.connect_clicked(move |button| {
@@ -196,6 +214,7 @@ impl WorkspaceController {
         compact_button.set_size_request(SIDEBAR_CONTROL_SIZE, SIDEBAR_CONTROL_SIZE);
         compact_button.set_halign(gtk::Align::Center);
         compact_button.set_valign(gtk::Align::Center);
+        self.attach_singleton_drag(&compact_button, session_id, persistent_id);
         {
             let controller = self.clone();
             compact_button.connect_clicked(move |button| {
@@ -230,11 +249,31 @@ impl WorkspaceController {
                 group.expanded_list.append(&expanded_row);
                 group.compact_list.append(&compact_button);
                 group.session_ids.push(session_id);
+                group.tab_ids.push(tab_id);
             }
+            state.tabs.insert(
+                tab_id,
+                SessionTab {
+                    id: tab_id,
+                    group_id,
+                    name: None,
+                    pinned,
+                    focused_session_id: persistent_id,
+                    layout: SplitNode::Leaf {
+                        session_id: persistent_id,
+                    },
+                    page: tab_page.clone(),
+                    root: tab_root,
+                    representative: session_id,
+                    grouped_row: None,
+                },
+            );
             state.sessions.insert(
                 session_id,
                 SessionEntry {
                     id: session_id,
+                    persistent_id,
+                    tab_id,
                     snapshot_id,
                     group_id,
                     title: title.clone(),
@@ -247,6 +286,7 @@ impl WorkspaceController {
                     tab_page,
                     expanded_row,
                     row_icon,
+                    pane_focus_dot,
                     shortcut_badge,
                     pinned_tile,
                     pinned_tile_icon,
@@ -254,6 +294,7 @@ impl WorkspaceController {
                 },
             );
         }
+        self.render_tab(tab_id);
         self.refresh_pinned_visibility(group_id);
         self.refresh_session_badges(group_id);
 
@@ -287,40 +328,109 @@ impl WorkspaceController {
             let Some(entry) = state.sessions.remove(&session_id) else {
                 return;
             };
+            let was_active = state
+                .groups
+                .iter()
+                .find(|g| g.id == entry.group_id)
+                .and_then(|g| g.active_session_id)
+                == Some(session_id);
+            let tab_id = entry.tab_id;
             let mut next_session_id = None;
             if let Some(group) = state
                 .groups
                 .iter_mut()
                 .find(|group| group.id == entry.group_id)
             {
-                group.pinned_flow.remove(&entry.pinned_tile);
-                group.expanded_list.remove(&entry.expanded_row);
-                group.compact_list.remove(&entry.compact_button);
+                remove_pinned_session(&group.pinned_flow, &entry.pinned_tile);
+                if let Some(parent) = entry
+                    .expanded_row
+                    .parent()
+                    .and_then(|w| w.downcast::<gtk::ListBox>().ok())
+                {
+                    parent.unselect_row(&entry.expanded_row);
+                    parent.remove(&entry.expanded_row);
+                }
+                remove_from_box_parent(&entry.compact_button);
                 if let Some(pos) = group.session_ids.iter().position(|&id| id == session_id) {
                     group.session_ids.remove(pos);
-                    if !group.session_ids.is_empty() {
-                        let next_index = pos.min(group.session_ids.len() - 1);
-                        next_session_id = Some(group.session_ids[next_index]);
+                    next_session_id = group
+                        .session_ids
+                        .get(pos.min(group.session_ids.len().saturating_sub(1)))
+                        .copied();
+                }
+            }
+            let mut close_page = None;
+            let mut render = false;
+            if let Some(original) = state.tabs.get(&tab_id).map(|tab| tab.layout.clone()) {
+                if let Some(layout) = original.remove(entry.persistent_id) {
+                    let mut members = Vec::new();
+                    layout.leaves(&mut members);
+                    let representative = state
+                        .sessions
+                        .values()
+                        .find(|s| s.persistent_id == members[0])
+                        .map(|s| s.id)
+                        .unwrap();
+                    let tab = state.tabs.get_mut(&tab_id).unwrap();
+                    tab.layout = layout;
+                    if !tab.layout.contains(tab.focused_session_id) {
+                        tab.focused_session_id = members[0];
+                    }
+                    if matches!(tab.layout, SplitNode::Leaf { .. }) {
+                        tab.name = None;
+                    }
+                    tab.representative = representative;
+                    let pinned = tab.pinned;
+                    let focused_id = tab.focused_session_id;
+                    if pinned {
+                        state.sessions.get_mut(&representative).unwrap().pinned = true;
+                    }
+                    next_session_id = state
+                        .sessions
+                        .values()
+                        .find(|s| s.persistent_id == focused_id)
+                        .map(|s| s.id)
+                        .or(next_session_id);
+                    render = true;
+                } else {
+                    close_page = state.tabs.remove(&tab_id).map(|t| t.page);
+                    if let Some(group) = state.groups.iter_mut().find(|g| g.id == entry.group_id) {
+                        group.tab_ids.retain(|id| *id != tab_id);
                     }
                 }
-                if group.active_session_id == Some(session_id) {
-                    group.active_session_id = next_session_id;
-                }
+            }
+            if let Some(group) = state.groups.iter_mut().find(|g| g.id == entry.group_id)
+                && group.active_session_id == Some(session_id)
+            {
+                group.active_session_id = next_session_id;
             }
             (
                 entry.group_id,
                 entry.snapshot_id,
-                entry.tab_page,
+                tab_id,
+                close_page,
+                render,
                 next_session_id,
+                was_active,
             )
         };
 
-        let (group_id, snapshot_id, tab_page, next_session_id) = removal;
+        let (group_id, snapshot_id, tab_id, close_page, render, next_session_id, was_active) =
+            removal;
         remove_scrollback_zst(&snapshot_id);
+        if render {
+            self.render_tab(tab_id);
+        }
+        if let Some(page) = close_page {
+            self.syncing.set(true);
+            self.ui.tab_view.close_page(&page);
+            self.syncing.set(false);
+        }
+        self.refresh_tab_sidebar(group_id);
         self.refresh_pinned_visibility(group_id);
         self.refresh_session_badges(group_id);
         let active_group_id = self.state.borrow().active_group_id;
-        if active_group_id == group_id {
+        if active_group_id == group_id && was_active {
             if let Some(next_id) = next_session_id {
                 self.select_session(group_id, next_id);
             } else {
@@ -328,9 +438,6 @@ impl WorkspaceController {
             }
         }
 
-        self.syncing.set(true);
-        self.ui.tab_view.close_page(&tab_page);
-        self.syncing.set(false);
         self.refresh_overview_if_open();
         self.mark_dirty();
     }
@@ -439,6 +546,12 @@ impl WorkspaceController {
             if let Some(group) = state.groups.iter_mut().find(|group| group.id == group_id) {
                 group.active_session_id = Some(session_id);
             }
+            if let Some(tab_id) = state.sessions.get(&session_id).map(|s| s.tab_id) {
+                let persistent_id = state.sessions[&session_id].persistent_id;
+                if let Some(tab) = state.tabs.get_mut(&tab_id) {
+                    tab.focused_session_id = persistent_id;
+                }
+            }
             let Some(session) = state.sessions.get(&session_id) else {
                 return;
             };
@@ -465,17 +578,69 @@ impl WorkspaceController {
                 .iter()
                 .find(|group| group.id == group_id)
                 .map(|group| group.expanded_list.clone());
-            let pinned_tiles: Vec<(usize, gtk::ToggleButton)> = state
-                .sessions
-                .values()
-                .filter(|item| item.group_id == group_id)
-                .map(|item| (item.id, item.pinned_tile.clone()))
+            let tab_pinned = state
+                .tabs
+                .get(&session.tab_id)
+                .is_some_and(|tab| tab.pinned);
+            let grouped = state
+                .tabs
+                .get(&session.tab_id)
+                .is_some_and(|tab| !matches!(tab.layout, SplitNode::Leaf { .. }));
+            let active_tab_id = session.tab_id;
+            let inner_lists: Vec<gtk::ListBox> = state
+                .groups
+                .iter()
+                .find(|group| group.id == group_id)
+                .into_iter()
+                .flat_map(|group| &group.tab_ids)
+                .filter_map(|id| state.tabs.get(id))
+                .filter_map(|tab| tab.grouped_row.as_ref())
+                .filter_map(|row| row.child())
+                .filter_map(|box_w| box_w.downcast::<gtk::Box>().ok())
+                .filter_map(|box_w| box_w.first_child())
+                .filter_map(|child| child.downcast::<gtk::ListBox>().ok())
                 .collect();
-            let compact_buttons: Vec<(usize, gtk::ToggleButton)> = state
-                .sessions
-                .values()
-                .filter(|item| item.group_id == group_id)
-                .map(|item| (item.id, item.compact_button.clone()))
+            let pinned_tiles: Vec<(TabId, gtk::ToggleButton)> = state
+                .groups
+                .iter()
+                .find(|group| group.id == group_id)
+                .into_iter()
+                .flat_map(|group| &group.tab_ids)
+                .filter_map(|id| {
+                    state.tabs.get(id).and_then(|tab| {
+                        state
+                            .sessions
+                            .get(&tab.representative)
+                            .map(|s| (*id, s.pinned_tile.clone()))
+                    })
+                })
+                .collect();
+            let compact_buttons: Vec<(bool, gtk::ToggleButton)> = state
+                .groups
+                .iter()
+                .find(|group| group.id == group_id)
+                .into_iter()
+                .flat_map(|group| &group.tab_ids)
+                .filter_map(|id| state.tabs.get(id))
+                .flat_map(|tab| {
+                    let mut out = Vec::new();
+                    if tab.pinned {
+                        if let Some(s) = state.sessions.get(&tab.representative) {
+                            out.push((tab.id == active_tab_id, s.compact_button.clone()));
+                        }
+                    } else {
+                        let mut ids = Vec::new();
+                        tab.layout.leaves(&mut ids);
+                        for uuid in ids {
+                            if let Some(s) =
+                                state.sessions.values().find(|s| s.persistent_id == uuid)
+                            {
+                                out.push((s.id == session_id, s.compact_button.clone()));
+                            }
+                        }
+                    }
+                    out
+                })
                 .collect();
 
             (
@@ -483,13 +648,16 @@ impl WorkspaceController {
                 session.cwd.clone(),
                 session.bg_override,
                 session.palette_override.clone(),
-                session.pinned,
+                tab_pinned,
+                grouped,
                 session.pane.clone(),
+                session.tab_id,
                 session.tab_page.clone(),
                 session.expanded_row.clone(),
                 group_name,
                 switchers,
                 group_list,
+                inner_lists,
                 pinned_tiles,
                 compact_buttons,
             )
@@ -500,13 +668,16 @@ impl WorkspaceController {
             cwd,
             bg,
             palette_override,
-            is_pinned,
+            tab_pinned,
+            grouped,
             pane,
+            tab_id,
             tab_page,
             expanded_row,
             group_name,
             switchers,
             group_list,
+            inner_lists,
             pinned_tiles,
             compact_buttons,
         ) = snapshot;
@@ -523,18 +694,27 @@ impl WorkspaceController {
         self.ui.tab_view.set_selected_page(&tab_page);
         pane.ensure_started();
 
-        if let Some(list) = group_list {
-            if is_pinned {
-                list.unselect_all();
-            } else {
-                list.select_row(Some(&expanded_row));
+        let active_parent = expanded_row
+            .parent()
+            .and_then(|w| w.downcast::<gtk::ListBox>().ok());
+        if let Some(list) = &group_list
+            && (tab_pinned || grouped)
+        {
+            list.unselect_all();
+        }
+        for inner in &inner_lists {
+            if tab_pinned || active_parent.as_ref() != Some(inner) {
+                inner.unselect_all();
             }
         }
-        for (id, tile) in pinned_tiles {
-            tile.set_active(id == session_id);
+        if !tab_pinned && let Some(parent) = active_parent {
+            parent.select_row(Some(&expanded_row));
         }
-        for (id, button) in compact_buttons {
-            button.set_active(id == session_id);
+        for (id, tile) in pinned_tiles {
+            tile.set_active(id == tab_id);
+        }
+        for (active, button) in compact_buttons {
+            button.set_active(active);
         }
         for (id, button, compact_button) in switchers {
             let active = id == group_id;
@@ -542,6 +722,19 @@ impl WorkspaceController {
             compact_button.set_active(active);
         }
         self.syncing.set(false);
+
+        {
+            let state = self.state.borrow();
+            for session in state.sessions.values().filter(|s| s.group_id == group_id) {
+                if session.id == session_id {
+                    session.expanded_row.add_css_class("focused-pane");
+                    session.pane_focus_dot.set_visible(grouped);
+                } else {
+                    session.expanded_row.remove_css_class("focused-pane");
+                    session.pane_focus_dot.set_visible(false);
+                }
+            }
+        }
 
         self.ui.content_title.set_title(&title);
         self.ui
@@ -553,10 +746,40 @@ impl WorkspaceController {
         pane.focus();
     }
 
+    pub(super) fn on_pane_focused(&self, session_id: usize) {
+        let target = {
+            let state = self.state.borrow();
+            state
+                .sessions
+                .get(&session_id)
+                .map(|s| (s.group_id, s.tab_id))
+        };
+        let Some((group_id, tab_id)) = target else {
+            return;
+        };
+        let already_focused = {
+            let state = self.state.borrow();
+            state.active_group_id == group_id
+                && state
+                    .groups
+                    .iter()
+                    .find(|g| g.id == group_id)
+                    .and_then(|g| g.active_session_id)
+                    == Some(session_id)
+                && state.tabs.get(&tab_id).is_some_and(|t| {
+                    t.focused_session_id == state.sessions[&session_id].persistent_id
+                })
+        };
+        if !already_focused && !self.syncing.get() {
+            self.select_session(group_id, session_id);
+        }
+    }
+
     pub(super) fn handle_session_event(&self, session_id: usize, event: SessionEvent) {
         let mut toast_message: Option<String> = None;
         let mut active_update: Option<ActiveSessionUpdate> = None;
         let mut preview_cwd = None;
+        let mut changed_tab = None;
 
         match event {
             SessionEvent::TitleChanged(title) => {
@@ -600,6 +823,7 @@ impl WorkspaceController {
                     return;
                 }
                 session.cwd = path.clone();
+                changed_tab = Some((session.tab_id, session.group_id));
                 preview_cwd = Some((session.pane.clone(), path.clone()));
                 let tip = format!("{} — {path}", session.title);
                 session.expanded_row.set_tooltip_text(Some(&tip));
@@ -627,6 +851,17 @@ impl WorkspaceController {
 
         if let Some((pane, cwd)) = preview_cwd {
             pane.set_preview_fallback(&cwd);
+        }
+        let refresh_group = changed_tab.and_then(|(tab_id, group_id)| {
+            self.state
+                .borrow()
+                .tabs
+                .get(&tab_id)
+                .filter(|tab| !matches!(tab.layout, SplitNode::Leaf { .. }))
+                .map(|_| group_id)
+        });
+        if let Some(group_id) = refresh_group {
+            self.refresh_tab_sidebar(group_id);
         }
         if let Some((palette_override, bg, title_sub)) = active_update {
             self.update_chrome_css(palette_override.as_deref(), bg);

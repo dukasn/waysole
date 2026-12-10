@@ -35,6 +35,12 @@ pub(super) fn insert_pinned_session(flow: &gtk::FlowBox, button: &gtk::ToggleBut
         .build();
 }
 
+pub(super) fn remove_pinned_session(flow: &gtk::FlowBox, button: &gtk::ToggleButton) {
+    if let Some(wrapper) = button.parent() {
+        flow.remove(&wrapper);
+    }
+}
+
 pub(super) fn pinned_session_button(
     title: &str,
     cwd: &str,
@@ -92,8 +98,13 @@ pub(super) fn overview_preview_button(
     button.add_css_class("flat");
     button.add_css_class("workspace-session-open");
     let preview = gtk::ScrolledWindow::new();
-    // Clip overflowing output without intercepting card interactions, keeping recent rows visible.
-    preview.set_policy(gtk::PolicyType::Never, gtk::PolicyType::External);
+    // Clip overflowing output on both axes without propagating natural size or intercepting clicks.
+    preview.set_policy(gtk::PolicyType::External, gtk::PolicyType::External);
+    preview.set_overflow(gtk::Overflow::Hidden);
+    preview.set_margin_start(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_HORIZONTAL);
+    preview.set_margin_end(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_HORIZONTAL);
+    preview.set_margin_top(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_TOP);
+    preview.set_margin_bottom(WORKSPACE_OVERVIEW_PREVIEW_MARGIN_BOTTOM);
     preview.set_can_target(false);
     preview.set_child(Some(label));
     preview.vadjustment().connect_changed(|adjustment| {
@@ -125,6 +136,12 @@ pub(super) fn session_drag_preview(title: &str, icon_name: &str) -> gtk::Box {
     label.set_max_width_chars(24);
     preview.append(&label);
     preview
+}
+
+pub(super) fn remove_from_box_parent(widget: &impl IsA<gtk::Widget>) {
+    if let Some(parent) = widget.parent().and_then(|w| w.downcast::<gtk::Box>().ok()) {
+        parent.remove(widget);
+    }
 }
 
 pub(super) fn empty_context_menu() -> gtk::PopoverMenu {

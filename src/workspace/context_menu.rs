@@ -6,7 +6,7 @@ impl WorkspaceController {
         session_id: usize,
         anchor: &gtk::Widget,
     ) -> gtk::PopoverMenu {
-        let (title, icon, is_pinned, current_group_id, other_groups) = {
+        let (title, icon, tab_id, is_pinned, is_grouped, current_group_id, other_groups) = {
             let state = self.state.borrow();
             let Some(session) = state.sessions.get(&session_id) else {
                 return empty_context_menu();
@@ -17,10 +17,17 @@ impl WorkspaceController {
                 .filter(|group| group.id != session.group_id)
                 .map(|group| (group.id, group.name.clone()))
                 .collect();
+            let (is_pinned, is_grouped) = state
+                .tabs
+                .get(&session.tab_id)
+                .map(|tab| (tab.pinned, !matches!(tab.layout, SplitNode::Leaf { .. })))
+                .unwrap_or((false, false));
             (
                 session.title.clone(),
                 session.icon.clone(),
-                session.pinned,
+                session.tab_id,
+                is_pinned,
+                is_grouped,
                 session.group_id,
                 others,
             )
@@ -63,10 +70,33 @@ impl WorkspaceController {
         menu.append_section(None, &primary);
 
         self.append_session_palette(&menu, &actions, session_id);
+        let split = gio::Menu::new();
+        for (action, label, edge) in [
+            ("split-right", "Split Side by Side", TileEdge::Right),
+            ("split-bottom", "Split Above/Below", TileEdge::Bottom),
+        ] {
+            append_context_action(&split, &actions, action, label, {
+                let controller = self.clone();
+                move || {
+                    let group_id = controller
+                        .state
+                        .borrow()
+                        .sessions
+                        .get(&session_id)
+                        .map(|s| s.group_id);
+                    if let Some(group_id) = group_id {
+                        controller.select_session(group_id, session_id);
+                        controller.split_focused(edge);
+                    }
+                }
+            });
+        }
+        menu.append_section(None, &split);
 
         if !other_groups.is_empty() {
             let move_to_workspace = gio::Menu::new();
-            for (target_id, target_name) in other_groups {
+            for (target_id, target_name) in &other_groups {
+                let target_id = *target_id;
                 if target_id == current_group_id {
                     continue;
                 }
@@ -74,7 +104,7 @@ impl WorkspaceController {
                     &move_to_workspace,
                     &actions,
                     &format!("move-workspace-{target_id}"),
-                    &target_name,
+                    target_name,
                     {
                         let controller = self.clone();
                         move || controller.move_session_to_group(session_id, target_id)
@@ -86,6 +116,37 @@ impl WorkspaceController {
                 move_submenu.set_submenu(Some(&move_to_workspace));
                 menu.append_item(&move_submenu);
             }
+        }
+
+        if is_grouped {
+            let tab_group = gio::Menu::new();
+            if !other_groups.is_empty() {
+                let move_tab_to_workspace = gio::Menu::new();
+                for (target_id, target_name) in &other_groups {
+                    let target_id = *target_id;
+                    append_context_action(
+                        &move_tab_to_workspace,
+                        &actions,
+                        &format!("move-tab-workspace-{target_id}"),
+                        target_name,
+                        {
+                            let controller = self.clone();
+                            move || controller.move_tab_to_group(tab_id, target_id)
+                        },
+                    );
+                }
+                if move_tab_to_workspace.n_items() > 0 {
+                    let move_submenu =
+                        gio::MenuItem::new(Some("Move Tab Group to Workspace"), None::<&str>);
+                    move_submenu.set_submenu(Some(&move_tab_to_workspace));
+                    tab_group.append_item(&move_submenu);
+                }
+            }
+            append_context_action(&tab_group, &actions, "ungroup-tab", "Ungroup Tab", {
+                let controller = self.clone();
+                move || controller.ungroup_tab(tab_id)
+            });
+            menu.append_section(None, &tab_group);
         }
 
         let destructive = gio::Menu::new();
@@ -215,6 +276,10 @@ impl WorkspaceController {
         self.append_session_rename(&session, actions, session_id, &title);
         menu.append_section(None, &session);
         self.append_session_palette(menu, actions, session_id);
+        let split = gio::Menu::new();
+        split.append(Some("Split Side by Side"), Some("win.split-right"));
+        split.append(Some("Split Above/Below"), Some("win.split-bottom"));
+        menu.append_section(None, &split);
 
         let zoom = gio::Menu::new();
         zoom.append(Some("Zoom In"), Some("win.zoom-in"));
@@ -306,7 +371,7 @@ impl WorkspaceController {
     }
 }
 
-fn prompt_rename(
+pub(super) fn prompt_rename(
     parent: &impl IsA<gtk::Widget>,
     heading: &str,
     current_name: &str,

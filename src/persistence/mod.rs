@@ -7,7 +7,10 @@ use std::path::PathBuf;
 
 pub use config::AppConfig;
 pub use scrollback::{load_scrollback_zst, remove_scrollback_zst, save_scrollback_zst};
-pub use workspace::{SavedGroup, SavedSession, SavedWorkspaceState, array_to_rgb, rgb_to_array};
+pub use workspace::{
+    SavedGroup, SavedSession, SavedTab, SavedWorkspaceState, SessionId, SplitNode,
+    SplitOrientation, TabId, array_to_rgb, rgb_to_array,
+};
 
 fn env_dir(var: &str) -> Option<PathBuf> {
     std::env::var_os(var)

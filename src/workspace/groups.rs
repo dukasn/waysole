@@ -95,7 +95,7 @@ impl WorkspaceController {
         pinned_area.add_css_class("pinned-session-area");
         pinned_area.append(&pinned_empty);
         pinned_area.append(&pinned_flow);
-        let pin_drop = gtk::DropTarget::new(u64::static_type(), gtk::gdk::DragAction::MOVE);
+        let pin_drop = gtk::DropTarget::new(String::static_type(), gtk::gdk::DragAction::MOVE);
         {
             let area = pinned_area.downgrade();
             pin_drop.connect_enter(move |_, _, _| {
@@ -120,10 +120,8 @@ impl WorkspaceController {
                 if let Some(area) = area.upgrade() {
                     area.remove_css_class("drop-target");
                 }
-                value
-                    .get::<u64>()
-                    .ok()
-                    .and_then(|id| usize::try_from(id).ok())
+                controller
+                    .session_id_from_drag(value)
                     .is_some_and(|id| controller.pin_dropped_session(group_id, id))
             });
         }
@@ -195,6 +193,7 @@ impl WorkspaceController {
                 default_bg,
                 active_session_id: None,
                 session_ids: Vec::new(),
+                tab_ids: Vec::new(),
                 expanded_page,
                 pinned_flow,
                 pinned_empty,
@@ -301,10 +300,13 @@ impl WorkspaceController {
             };
             let group = state.groups.remove(pos);
             let pages: Vec<adw::TabPage> = group
-                .session_ids
+                .tab_ids
                 .iter()
-                .filter_map(|sid| state.sessions.remove(sid).map(|entry| entry.tab_page))
+                .filter_map(|id| state.tabs.remove(id).map(|tab| tab.page))
                 .collect();
+            for sid in &group.session_ids {
+                state.sessions.remove(sid);
+            }
 
             let next_group_id = if state.active_group_id == group_id {
                 let next_idx = pos.min(state.groups.len() - 1);

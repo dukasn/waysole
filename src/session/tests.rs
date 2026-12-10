@@ -613,6 +613,25 @@ mod preview_tests {
         let grid = pane.grid.lock().expect("terminal grid lock poisoned");
         assert_eq!(grid.viewport_top(), grid.max_viewport_top());
         drop(grid);
+        {
+            let mut grid = pane.grid.lock().expect("terminal grid lock poisoned");
+            crate::terminal::VtParser::new().feed(
+                b"\x1b[H\x1b[2J\x1b[3Jprompt",
+                &mut grid,
+                &mut Vec::new(),
+            );
+            sync_scrollbars(
+                &grid,
+                &pane.hadj,
+                &pane.hscroll,
+                &pane.vadj,
+                &pane.vscroll,
+                &pane.syncing_scroll,
+            );
+            assert_eq!(grid.viewport_top(), 0);
+            assert_eq!(grid.row_slice(0)[0].ch, 'p');
+        }
+        assert_eq!(pane.vadj.value(), 0.0);
         window.close();
     }
 

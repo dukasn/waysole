@@ -279,12 +279,89 @@ pub(super) fn update_session_css(
             background-color: color-mix(in srgb, {sidebar_foreground} 13%, transparent);
         }}
 
+        .navigation-sidebar row.tab-group-row,
+        .navigation-sidebar row.tab-group-row:hover,
+        .navigation-sidebar row.tab-group-row:selected {{
+            min-height: 0;
+            margin: 0;
+            padding: 0;
+            background: transparent;
+            box-shadow: none;
+        }}
+
+        .tab-group-boxed {{
+            margin: 3px {SIDEBAR_SESSION_ROW_HORIZONTAL_INSET}px;
+            border-radius: {SIDEBAR_TAB_GROUP_RADIUS}px;
+            background-color: color-mix(in srgb, {sidebar_foreground} 6.5%, transparent);
+        }}
+
+        .tab-group-members {{
+            background: transparent;
+            margin: 0;
+            padding: 0;
+        }}
+
+        .tab-group-members row {{
+            min-height: {SIDEBAR_TAB_GROUP_ROW_HEIGHT}px;
+            margin: 0;
+            padding: 0;
+            border-radius: 0;
+            background: transparent;
+            transition: background-color {SIDEBAR_ROW_TRANSITION_DURATION_MS}ms ease;
+        }}
+
+        .tab-group-members row > box.header {{
+            min-height: {SIDEBAR_TAB_GROUP_ROW_HEIGHT}px;
+            margin-left: {SIDEBAR_SESSION_CONTENT_START_INSET}px;
+            margin-right: 6px;
+        }}
+
+        .tab-group-members row + row {{
+            border-top: 1px solid color-mix(in srgb, {sidebar_foreground} 8%, transparent);
+        }}
+
+        .tab-group-members row:hover {{
+            background-color: color-mix(in srgb, {sidebar_foreground} 7.5%, transparent);
+        }}
+
+        .tab-group-members row:selected,
+        .tab-group-members row.focused-pane {{
+            background-color: color-mix(in srgb, {sidebar_foreground} 13%, transparent);
+        }}
+
+        .pane-focus-dot {{
+            min-width: 6px;
+            min-height: 6px;
+            border-radius: 99px;
+            background-color: @accent_color;
+        }}
+
+        .compact-tab-group {{
+            padding: 2px;
+            border-radius: 10px;
+            background-color: color-mix(in srgb, {sidebar_foreground} 6.5%, transparent);
+        }}
+
+        .tile-drop-preview {{
+            background-color: color-mix(in srgb, @accent_bg_color 25%, transparent);
+            border: 2px solid @accent_bg_color;
+        }}
+
         .navigation-sidebar row:hover .session-close-button,
         .navigation-sidebar row:selected .session-close-button {{
             opacity: 0.7;
         }}
 
-        .navigation-sidebar row .session-close-button:hover {{
+        .tab-group-members row:selected:not(:hover) .session-close-button {{
+            opacity: 0;
+        }}
+
+        .tab-group-members row:hover .session-close-button {{
+            opacity: 0.7;
+        }}
+
+        .navigation-sidebar row .session-close-button:hover,
+        .tab-group-members row .session-close-button:hover {{
             opacity: 1.0;
         }}
 
