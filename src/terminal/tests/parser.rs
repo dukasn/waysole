@@ -10,7 +10,7 @@ fn preview_text(grid: &TerminalGrid, rows: usize, cols: usize) -> Vec<String> {
         .iter()
         .map(|row| {
             row.iter()
-                .filter(|cell| cell.ch != '\0')
+                .filter(|cell| !cell.is_non_character())
                 .map(|cell| format!("{}{}", cell.ch, cell.suffix))
                 .collect::<String>()
                 .trim_end()
@@ -28,14 +28,14 @@ fn charset_designations_do_not_print_or_move_the_cursor() {
     parser.feed(b"\x1b[?1049h\x1b(", &mut grid, &mut events);
     parser.feed(b"B\x1b[mNano", &mut grid, &mut events);
     assert_eq!(preview_text(&grid, 1, 40), vec!["Nano"]);
-    assert_eq!((grid.cursor_x, grid.cursor_y), (4, 0));
+    assert_eq!((grid.cursor_col(), grid.cursor_row()), (4, 0));
 
     for sequence in [b"\x1b(B", b"\x1b)0", b"\x1b*A", b"\x1b+B"] {
         parser.feed(sequence, &mut grid, &mut events);
     }
     parser.feed(b"!", &mut grid, &mut events);
     assert_eq!(preview_text(&grid, 1, 40), vec!["Nano!"]);
-    assert_eq!((grid.cursor_x, grid.cursor_y), (5, 0));
+    assert_eq!((grid.cursor_col(), grid.cursor_row()), (5, 0));
 }
 
 #[test]
@@ -50,7 +50,7 @@ fn nano_style_redraw_keeps_text_aligned_with_the_cursor() {
     assert_eq!(grid.cells[0].ch, ' ');
     assert_eq!(grid.cells[2].ch, 'G');
     assert_eq!(grid.cells[grid.cols].ch, '#');
-    assert_eq!((grid.cursor_x, grid.cursor_y), (0, 1));
+    assert_eq!((grid.cursor_col(), grid.cursor_row()), (0, 1));
 }
 
 #[test]
@@ -61,16 +61,16 @@ fn escape_intermediates_handle_controls_and_interrupted_sequences() {
 
     parser.feed(b"\x1b(\x07B", &mut grid, &mut events);
     assert!(matches!(events.as_slice(), [TerminalEvent::Bell]));
-    assert_eq!(grid.cursor_x, 0);
+    assert_eq!(grid.cursor_col(), 0);
 
     parser.feed(b"\x1b(\x1b[2;3HX", &mut grid, &mut events);
     assert_eq!(grid.cells[grid.cols + 2].ch, 'X');
-    assert_eq!((grid.cursor_x, grid.cursor_y), (3, 1));
+    assert_eq!((grid.cursor_col(), grid.cursor_row()), (3, 1));
 
     parser.feed(b"\x1b(\x18Y\x1b#8Z", &mut grid, &mut events);
     assert_eq!(grid.cells[grid.cols + 3].ch, 'Y');
     assert_eq!(grid.cells[grid.cols + 4].ch, 'Z');
-    assert_eq!((grid.cursor_x, grid.cursor_y), (5, 1));
+    assert_eq!((grid.cursor_col(), grid.cursor_row()), (5, 1));
 }
 
 #[test]
@@ -127,19 +127,24 @@ fn emoji_graphemes_occupy_the_expected_terminal_cells() {
     parse_text("👨‍👩‍👧‍👦", &mut grid);
     assert_eq!(grid.cells[0].ch, '👨');
     assert_eq!(grid.cells[0].suffix, "‍👩‍👧‍👦");
-    assert_eq!(grid.cells[1].ch, '\0');
-    assert_eq!(grid.cursor_x, 2);
+    assert!(grid.cells[0].is_wide_lead());
+    assert!(grid.cells[1].is_wide_trail());
+    assert_eq!(grid.cursor_col(), 2);
 
     let mut grid = TerminalGrid::new(20, 4);
     parse_text("👍🏽", &mut grid);
     assert_eq!(grid.cells[0].ch, '👍');
     assert_eq!(grid.cells[0].suffix, "🏽");
-    assert_eq!(grid.cursor_x, 2);
+    assert!(grid.cells[0].is_wide_lead());
+    assert!(grid.cells[1].is_wide_trail());
+    assert_eq!(grid.cursor_col(), 2);
 
     let mut grid = TerminalGrid::new(20, 4);
     parse_text("🇺🇸", &mut grid);
     assert_eq!(grid.cells[0].suffix, "🇸");
-    assert_eq!(grid.cursor_x, 2);
+    assert!(grid.cells[0].is_wide_lead());
+    assert!(grid.cells[1].is_wide_trail());
+    assert_eq!(grid.cursor_col(), 2);
 }
 
 #[test]
@@ -148,21 +153,24 @@ fn keycap_emoji_expands_to_two_cells() {
     parse_text("1️⃣", &mut grid);
     assert_eq!(grid.cells[0].ch, '1');
     assert_eq!(grid.cells[0].suffix, "️⃣");
-    assert_eq!(grid.cells[1].ch, '\0');
-    assert_eq!(grid.cursor_x, 2);
+    assert!(grid.cells[0].is_wide_lead());
+    assert!(grid.cells[1].is_wide_trail());
+    assert_eq!(grid.cursor_col(), 2);
 }
 
 #[test]
 fn snapshots_preserve_emoji_and_read_legacy_cells() {
     let mut grid = TerminalGrid::new(20, 4);
-    parse_text("👨‍👩‍👧‍👦", &mut grid);
-    grid.cursor_y = 1;
+    parse_text("👨‍👩‍👧‍👦\r\n", &mut grid);
     let snapshot = grid.encode_snapshot();
 
     let mut restored = TerminalGrid::new(20, 4);
     restored.restore_snapshot(&snapshot);
     assert_eq!(restored.cells[0].ch, '👨');
     assert_eq!(restored.cells[0].suffix, "‍👩‍👧‍👦");
+    assert!(restored.cells[0].is_wide_lead());
+    assert!(restored.cells[1].is_wide_trail());
+    restored.assert_invariants();
 
     let legacy = [
         b'W', b'S', b'B', b'1', 1, 0, 0, 0, 0, 1, 0, b'A', 0, 0, 0, 0, 0, 1,

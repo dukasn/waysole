@@ -1,4 +1,4 @@
-use super::grid::{Cell, TermColor, TerminalEvent, TerminalGrid};
+use super::grid::{TermColor, TerminalEvent, TerminalGrid};
 use crate::color::Rgb;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -82,15 +82,10 @@ impl VtParser {
 
         match byte {
             0x07 => events.push(TerminalEvent::Bell),
-            0x08 => {
-                grid.cursor_x = grid.cursor_x.saturating_sub(1);
-            }
-            0x09 => {
-                let next_tab = ((grid.cursor_x / 8) + 1) * 8;
-                grid.cursor_x = next_tab.min(grid.cols.saturating_sub(1));
-            }
+            0x08 => grid.backspace(),
+            0x09 => grid.tab(),
             0x0a..=0x0c => grid.line_feed(),
-            0x0d => grid.cursor_x = 0,
+            0x0d => grid.carriage_return(),
             0x1b => self.state = ParseState::Escape,
             0x20..=0x7e => grid.put_char(byte as char),
             0xc2..=0xf4 => {
@@ -112,12 +107,11 @@ impl VtParser {
                 self.state = ParseState::Osc;
             }
             b'7' => {
-                grid.saved_cursor = (grid.cursor_x, grid.cursor_y);
+                grid.save_cursor();
                 self.state = ParseState::Ground;
             }
             b'8' => {
-                grid.cursor_x = grid.saved_cursor.0.min(grid.cols - 1);
-                grid.cursor_y = grid.saved_cursor.1.min(grid.rows - 1);
+                grid.restore_cursor();
                 self.state = ParseState::Ground;
             }
             b'D' => {
@@ -125,8 +119,7 @@ impl VtParser {
                 self.state = ParseState::Ground;
             }
             b'E' => {
-                grid.cursor_x = 0;
-                grid.line_feed();
+                grid.next_line();
                 self.state = ParseState::Ground;
             }
             b'M' => {
@@ -174,7 +167,8 @@ impl VtParser {
                 b'h' => {
                     for &p in &params {
                         match p {
-                            25 => grid.cursor_visible = true,
+                            7 => grid.set_auto_wrap(true),
+                            25 => grid.set_cursor_visible(true),
                             1049 | 1047 | 47 => grid.enter_alt_screen(),
                             _ => {}
                         }
@@ -183,7 +177,8 @@ impl VtParser {
                 b'l' => {
                     for &p in &params {
                         match p {
-                            25 => grid.cursor_visible = false,
+                            7 => grid.set_auto_wrap(false),
+                            25 => grid.set_cursor_visible(false),
                             1049 | 1047 | 47 => grid.leave_alt_screen(),
                             _ => {}
                         }
@@ -195,92 +190,28 @@ impl VtParser {
         }
 
         match final_byte {
-            b'A' => grid.cursor_y = grid.cursor_y.saturating_sub(p0_nz),
-            b'B' | b'e' => grid.cursor_y = (grid.cursor_y + p0_nz).min(grid.rows - 1),
-            b'C' | b'a' => grid.cursor_x = (grid.cursor_x + p0_nz).min(grid.cols - 1),
-            b'D' => grid.cursor_x = grid.cursor_x.saturating_sub(p0_nz),
-            b'E' => {
-                grid.cursor_x = 0;
-                grid.cursor_y = (grid.cursor_y + p0_nz).min(grid.rows - 1);
-            }
-            b'F' => {
-                grid.cursor_x = 0;
-                grid.cursor_y = grid.cursor_y.saturating_sub(p0_nz);
-            }
-            b'G' | b'`' => {
-                grid.cursor_x = p0_nz.saturating_sub(1).min(grid.cols - 1);
-            }
-            b'd' => {
-                grid.cursor_y = p0_nz.saturating_sub(1).min(grid.rows - 1);
-            }
+            b'A' => grid.move_cursor_up(p0_nz),
+            b'B' | b'e' => grid.move_cursor_down(p0_nz),
+            b'C' | b'a' => grid.move_cursor_right(p0_nz),
+            b'D' => grid.move_cursor_left(p0_nz),
+            b'E' => grid.move_cursor_next_line(p0_nz),
+            b'F' => grid.move_cursor_prev_line(p0_nz),
+            b'G' | b'`' => grid.set_cursor_col(p0_nz.saturating_sub(1)),
+            b'd' => grid.set_cursor_row(p0_nz.saturating_sub(1)),
             b'H' | b'f' => {
                 let row = params.first().copied().unwrap_or(1).max(1) - 1;
                 let col = params.get(1).copied().unwrap_or(1).max(1) - 1;
-                grid.cursor_y = row.min(grid.rows - 1);
-                grid.cursor_x = col.min(grid.cols - 1);
+                grid.set_cursor_pos(row, col);
             }
-            b'J' => {
-                let cursor_idx = grid.cursor_y * grid.cols + grid.cursor_x;
-                match p0 {
-                    0 => grid.clear_range(cursor_idx, grid.cells.len()),
-                    1 => grid.clear_range(0, cursor_idx + 1),
-                    2 | 3 => {
-                        grid.clear_range(0, grid.cells.len());
-                        if p0 == 3 {
-                            grid.scrollback.clear();
-                            grid.selection = None;
-                            grid.set_viewport_top(0);
-                        } else if grid.viewport_top() >= grid.visible_history_len() {
-                            // Clearing the live screen should reveal its next prompt even
-                            // when scroll-past-end had left the viewport below it.
-                            grid.set_viewport_top(grid.visible_history_len());
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            b'K' => {
-                let row_start = grid.cursor_y * grid.cols;
-                let row_end = row_start + grid.cols;
-                let cursor_idx = row_start + grid.cursor_x;
-                match p0 {
-                    0 => grid.clear_range(cursor_idx, row_end),
-                    1 => grid.clear_range(row_start, cursor_idx + 1),
-                    2 => grid.clear_range(row_start, row_end),
-                    _ => {}
-                }
-            }
-            b'L' => {
-                let saved_top = grid.scroll_top;
-                grid.scroll_top = grid.cursor_y;
-                grid.scroll_down(p0_nz);
-                grid.scroll_top = saved_top;
-            }
-            b'M' => {
-                let saved_top = grid.scroll_top;
-                grid.scroll_top = grid.cursor_y;
-                grid.scroll_up(p0_nz);
-                grid.scroll_top = saved_top;
-            }
-            b'P' => {
-                let row_start = grid.cursor_y * grid.cols;
-                let row_end = row_start + grid.cols;
-                let cur = row_start + grid.cursor_x;
-                let del = p0_nz.min(row_end - cur);
-                let moved: Vec<Cell> = grid.cells[cur + del..row_end].to_vec();
-                grid.cells[cur..cur + moved.len()].clone_from_slice(&moved);
-                grid.clear_range(row_end - del, row_end);
-            }
-            b'@' => {
-                let row_start = grid.cursor_y * grid.cols;
-                let row_end = row_start + grid.cols;
-                let cur = row_start + grid.cursor_x;
-                let ins = p0_nz.min(row_end - cur);
-                for idx in (cur + ins..row_end).rev() {
-                    grid.cells[idx] = grid.cells[idx - ins].clone();
-                }
-                grid.clear_range(cur, cur + ins);
-            }
+            b'J' => grid.erase_in_display(p0),
+            b'K' => grid.erase_in_line(p0),
+            b'L' => grid.insert_lines(p0_nz),
+            b'M' => grid.delete_lines(p0_nz),
+            b'P' => grid.delete_chars(p0_nz),
+            b'S' => grid.scroll_up_region(p0_nz),
+            b'T' => grid.scroll_down_region(p0_nz),
+            b'X' => grid.erase_chars(p0_nz),
+            b'@' => grid.insert_chars(p0_nz),
             b'r' => {
                 let top = params.first().copied().unwrap_or(1).max(1) - 1;
                 let bottom = params
@@ -289,21 +220,10 @@ impl VtParser {
                     .filter(|&v| v > 0)
                     .unwrap_or(grid.rows)
                     - 1;
-                if top < bottom && bottom < grid.rows {
-                    grid.scroll_top = top;
-                    grid.scroll_bottom = bottom;
-                } else {
-                    grid.scroll_top = 0;
-                    grid.scroll_bottom = grid.rows - 1;
-                }
-                grid.cursor_x = 0;
-                grid.cursor_y = 0;
+                grid.set_scroll_region(top, bottom);
             }
-            b's' => grid.saved_cursor = (grid.cursor_x, grid.cursor_y),
-            b'u' => {
-                grid.cursor_x = grid.saved_cursor.0.min(grid.cols - 1);
-                grid.cursor_y = grid.saved_cursor.1.min(grid.rows - 1);
-            }
+            b's' => grid.save_cursor(),
+            b'u' => grid.restore_cursor(),
             b'm' => self.apply_sgr(&params, grid),
             _ => {}
         }

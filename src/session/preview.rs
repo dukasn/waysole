@@ -38,12 +38,16 @@ pub(super) fn preview_markup(rows: &[&[TerminalCell]], theme: &TerminalTheme) ->
         }
         let len = row
             .iter()
-            .rposition(|cell| cell.ch != ' ' || !cell.suffix.is_empty())
+            .rposition(|cell| {
+                !cell.is_non_character()
+                    && cell.ch != '\0'
+                    && (cell.ch != ' ' || !cell.suffix.is_empty())
+            })
             .map_or(0, |index| index + 1);
         let mut run = String::new();
         let mut run_style = None;
         for cell in &row[..len] {
-            if cell.ch == '\0' {
+            if cell.is_non_character() || cell.ch == '\0' {
                 continue;
             }
             let mut fg = theme.resolve_color(cell.fg);

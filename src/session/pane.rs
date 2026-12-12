@@ -421,7 +421,7 @@ impl TerminalSessionPane {
         if self.started.replace(true) {
             return;
         }
-        let (cell_w, cell_h) = self.area.imp().cell_metrics.get();
+        let (cell_w, cell_h) = self.area.measure_cell_metrics();
         let (width, height) = (self.area.width(), self.area.height());
         let (cols, rows) = if width > 16 && height > 8 {
             (
@@ -468,7 +468,11 @@ impl TerminalSessionPane {
                     if let Ok(locked) = grid.lock() {
                         sync_scrollbars(&locked, &hadj, &hscroll, &vadj, &vscroll, &syncing_scroll);
                         refresh_preview(&area, &locked, &preview);
-                        let cursor = (locked.cursor_x, locked.cursor_y, locked.cursor_visible);
+                        let cursor = (
+                            locked.cursor_col(),
+                            locked.cursor_row(),
+                            locked.cursor_visible(),
+                        );
                         if last_cursor.replace(Some(cursor)) != Some(cursor) {
                             area.reset_cursor_blink();
                         }
@@ -581,7 +585,7 @@ impl TerminalSessionPane {
     }
 
     pub fn minimum_tile_size(&self) -> (i32, i32) {
-        let (cell_w, cell_h) = self.area.imp().cell_metrics.get();
+        let (cell_w, cell_h) = self.area.measure_cell_metrics();
         (
             ((cell_w.max(6.0) * 10.0) + 16.0).ceil() as i32,
             ((cell_h.max(10.0) * 4.0) + 8.0).ceil() as i32,

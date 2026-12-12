@@ -22,15 +22,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-fn is_emoji_cluster(ch: char, suffix: &str) -> bool {
-    let codepoint = ch as u32;
-    matches!(
-        codepoint,
-        0x2300..=0x23FF | 0x2600..=0x27BF | 0x2B00..=0x2BFF | 0x1F000..=0x1FAFF
-    ) || suffix.contains('\u{fe0f}')
-        || suffix.contains('\u{20e3}')
-}
-
 impl Rgb {
     fn to_rgba(self, alpha: f32) -> gtk::gdk::RGBA {
         gtk::gdk::RGBA::new(
@@ -72,12 +63,7 @@ pub(super) mod imp {
     impl WidgetImpl for TerminalCanvas {
         fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
             self.parent_size_allocate(width, height, baseline);
-            let (cell_w, cell_h) = self.cell_metrics.get();
-            let (cell_w, cell_h) = if cell_w > 0.0 && cell_h > 0.0 {
-                (cell_w, cell_h)
-            } else {
-                (9.5, 18.0)
-            };
+            let (cell_w, cell_h) = self.obj().measure_cell_metrics();
             let cols = ((width as f64 - 16.0) / cell_w).floor().max(10.0) as usize;
             let rows = ((height as f64 - 8.0) / cell_h).floor().max(4.0) as usize;
             let reflow = self
@@ -127,19 +113,9 @@ pub(super) mod imp {
             );
 
             let layout = obj.create_pango_layout(None);
-            let mut base_desc = gtk::pango::FontDescription::from_string(&th.font_desc);
-            let base_pt = if base_desc.size() > 0 {
-                base_desc.size() as f64 / gtk::pango::SCALE as f64
-            } else {
-                11.0
-            };
-            let scaled_pt = (base_pt * (th.zoom_percent as f64 / 100.0)).max(6.0);
-            base_desc.set_size((scaled_pt * gtk::pango::SCALE as f64) as i32);
+            let base_desc = scaled_font_description(&th);
             layout.set_font_description(Some(&base_desc));
-            layout.set_text("M");
-            let (m_w, m_h) = layout.pixel_size();
-            let cell_w = (m_w as f64 * th.column_spacing).max(6.0);
-            let cell_h = (m_h as f64 * th.line_spacing).max(10.0);
+            let (cell_w, cell_h) = measure_layout_cell_metrics(&layout, &th);
             self.cell_metrics.set((cell_w, cell_h));
 
             let pad_x = 8.0;
@@ -237,7 +213,7 @@ pub(super) mod imp {
                     let Some(first) = row.get(h_off + c) else {
                         break;
                     };
-                    if (first.ch == ' ' && first.suffix.is_empty()) || first.ch == '\0' {
+                    if (first.ch == ' ' && first.suffix.is_empty()) || first.is_non_character() {
                         c += 1;
                         continue;
                     }
@@ -256,7 +232,7 @@ pub(super) mod imp {
                     }
 
                     let mut run_desc = base_desc.clone();
-                    if is_emoji_cluster(first.ch, &first.suffix) {
+                    if first.emoji_presentation() {
                         run_desc.set_family("Noto Color Emoji");
                     }
                     if first.bold {
@@ -268,6 +244,7 @@ pub(super) mod imp {
                     layout.set_font_description(Some(&run_desc));
 
                     let x = pad_x + c as f64 * cell_w;
+                    let rgba = fg_rgb.to_rgba(1.0);
                     if first.ch.is_ascii() && first.suffix.is_empty() {
                         run_buf.clear();
                         run_buf.push(first.ch);
@@ -278,7 +255,7 @@ pub(super) mod imp {
                             };
                             if !next.ch.is_ascii()
                                 || !next.suffix.is_empty()
-                                || next.ch == '\0'
+                                || next.is_non_character()
                                 || next.fg != first.fg
                                 || next.bg != first.bg
                                 || next.bold != first.bold
@@ -292,10 +269,28 @@ pub(super) mod imp {
                             next_c += 1;
                         }
                         layout.set_text(&run_buf);
-                        snapshot.save();
-                        snapshot.translate(&gtk::graphene::Point::new(x as f32, y as f32));
-                        snapshot.append_layout(&layout, &fg_rgb.to_rgba(1.0));
-                        snapshot.restore();
+                        let (run_pango_w, _) = layout.size();
+                        let actual_w = run_pango_w as f64 / gtk::pango::SCALE as f64;
+                        let expected_w = run_buf.len() as f64 * cell_w;
+                        if run_buf.len() == 1 || (actual_w - expected_w).abs() <= 0.25 {
+                            snapshot.save();
+                            snapshot.translate(&gtk::graphene::Point::new(x as f32, y as f32));
+                            snapshot.append_layout(&layout, &rgba);
+                            snapshot.restore();
+                        } else {
+                            let mut glyph_buf = [0u8; 4];
+                            for (offset, ch) in run_buf.chars().enumerate() {
+                                if ch == ' ' {
+                                    continue;
+                                }
+                                let gx = pad_x + (c + offset) as f64 * cell_w;
+                                layout.set_text(ch.encode_utf8(&mut glyph_buf));
+                                snapshot.save();
+                                snapshot.translate(&gtk::graphene::Point::new(gx as f32, y as f32));
+                                snapshot.append_layout(&layout, &rgba);
+                                snapshot.restore();
+                            }
+                        }
                         c = next_c;
                     } else {
                         run_buf.clear();
@@ -306,13 +301,7 @@ pub(super) mod imp {
                         if is_box_or_block
                             && first.suffix.is_empty()
                             && draw_box_drawing_char(
-                                snapshot,
-                                first.ch,
-                                x,
-                                y,
-                                cell_w,
-                                cell_h,
-                                &fg_rgb.to_rgba(1.0),
+                                snapshot, first.ch, x, y, cell_w, cell_h, &rgba,
                             )
                         {
                             c += 1;
@@ -322,12 +311,7 @@ pub(super) mod imp {
                         if is_box_or_block {
                             snapshot.translate(&gtk::graphene::Point::new(x as f32, y as f32));
                         } else {
-                            let cell_span = if row.get(h_off + c + 1).is_some_and(|n| n.ch == '\0')
-                            {
-                                2.0
-                            } else {
-                                1.0
-                            };
+                            let cell_span = first.display_span() as f64;
                             let box_w = cell_span * cell_w;
                             let (ink_rect, _) = layout.pixel_extents();
                             let ink_w = (ink_rect.width() as f64).max(1.0);
@@ -348,31 +332,33 @@ pub(super) mod imp {
                                 snapshot.scale(scale as f32, scale as f32);
                             }
                         }
-                        snapshot.append_layout(&layout, &fg_rgb.to_rgba(1.0));
+                        snapshot.append_layout(&layout, &rgba);
                         snapshot.restore();
-                        c += 1;
+                        c += first.display_span();
                     }
                 }
             }
 
-            let cursor_view_row = locked.cursor_y.saturating_sub(locked.past_end_rows());
-            if locked.cursor_visible
+            let cursor_row = locked.cursor_row();
+            let cursor_view_row = cursor_row.saturating_sub(locked.past_end_rows());
+            if locked.cursor_visible()
                 && locked.viewport_top() >= locked.visible_history_len()
-                && locked.past_end_rows() <= locked.cursor_y
+                && locked.past_end_rows() <= cursor_row
                 && cursor_view_row < visible_rows
                 && self.cursor_blink_visible.get()
             {
-                let cur_col = locked.cursor_x.min(locked.cols - 1);
+                let cur_col = locked.cursor_col();
                 if cur_col >= h_off && cur_col - h_off < target_cols {
                     let cx = (pad_x + (cur_col - h_off) as f64 * cell_w) as f32;
                     let cy = (pad_y + cursor_view_row as f64 * cell_h) as f32;
+                    let cursor_w = (locked.cursor_cell_span() as f64 * cell_w) as f32;
                     let color = th.cursor_color.unwrap_or(th.fg);
                     let rect = cursor_rect(
                         &th.cursor_shape,
                         th.cursor_thickness,
                         cx,
                         cy,
-                        cell_w as f32,
+                        cursor_w,
                         cell_h as f32,
                     );
                     if obj.has_focus() {
@@ -468,6 +454,52 @@ impl TerminalCanvas {
                 .with_palette_override(imp.palette_override.borrow().as_deref()),
         )
     }
+
+    pub(super) fn measure_cell_metrics(&self) -> (f64, f64) {
+        if let Some(th) = self.effective_theme() {
+            let layout = self.create_pango_layout(None);
+            let base_desc = scaled_font_description(&th);
+            layout.set_font_description(Some(&base_desc));
+            let metrics = measure_layout_cell_metrics(&layout, &th);
+            self.imp().cell_metrics.set(metrics);
+            return metrics;
+        }
+        let (cell_w, cell_h) = self.imp().cell_metrics.get();
+        if cell_w > 0.0 && cell_h > 0.0 {
+            (cell_w, cell_h)
+        } else {
+            (9.5, 18.0)
+        }
+    }
+}
+
+fn scaled_font_description(th: &TerminalTheme) -> gtk::pango::FontDescription {
+    let mut base_desc = gtk::pango::FontDescription::from_string(&th.font_desc);
+    let base_pt = if base_desc.size() > 0 {
+        base_desc.size() as f64 / gtk::pango::SCALE as f64
+    } else {
+        11.0
+    };
+    let scaled_pt = (base_pt * (th.zoom_percent as f64 / 100.0)).max(6.0);
+    base_desc.set_size((scaled_pt * gtk::pango::SCALE as f64) as i32);
+    base_desc
+}
+
+fn measure_layout_cell_metrics(layout: &gtk::pango::Layout, th: &TerminalTheme) -> (f64, f64) {
+    layout.set_text("M");
+    let (raw_w, raw_h) = layout.size();
+    let (m_w, m_h) = if raw_w > 0 && raw_h > 0 {
+        (
+            raw_w as f64 / gtk::pango::SCALE as f64,
+            raw_h as f64 / gtk::pango::SCALE as f64,
+        )
+    } else {
+        let (pw, ph) = layout.pixel_size();
+        (pw as f64, ph as f64)
+    };
+    let cell_w = (m_w * th.column_spacing).max(6.0);
+    let cell_h = (m_h * th.line_spacing).max(10.0);
+    (cell_w, cell_h)
 }
 
 fn cursor_blink_visible(elapsed: Duration, half_cycle: Duration) -> bool {

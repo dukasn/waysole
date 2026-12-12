@@ -1,5 +1,6 @@
-use super::grid::{Cell, TermColor, TerminalGrid};
+use super::grid::{AltScreenBackup, Cell, CellKind, Cursor, SavedCursor, TermColor, TerminalGrid};
 use super::snapshot::trim_blank_tail;
+use super::width::{classify_char, classify_grapheme};
 use unicode_segmentation::UnicodeSegmentation;
 
 impl TerminalGrid {
@@ -7,6 +8,7 @@ impl TerminalGrid {
         Cell {
             ch: ' ',
             suffix: String::new(),
+            kind: CellKind::Single,
             fg: self.fg,
             bg: self.bg,
             bold: false,
@@ -17,139 +19,526 @@ impl TerminalGrid {
         }
     }
 
-    pub(super) fn put_char(&mut self, ch: char) {
-        if !ch.is_ascii()
-            && let Some(idx) = self.previous_cell_index()
-        {
-            let (old_width, mut candidate) = {
-                let previous = &self.cells[idx];
-                let mut text = String::new();
-                text.push(previous.ch);
-                text.push_str(&previous.suffix);
-                (grapheme_display_width(&text), text)
-            };
-            candidate.push(ch);
-            if UnicodeSegmentation::graphemes(candidate.as_str(), true).count() == 1 {
-                let (new_width, style) = {
-                    let previous = &mut self.cells[idx];
-                    previous.suffix.push(ch);
-                    (
-                        grapheme_display_width(&candidate),
-                        (
-                            previous.fg,
-                            previous.bg,
-                            previous.bold,
-                            previous.dim,
-                            previous.italic,
-                            previous.underline,
-                            previous.inverse,
-                        ),
-                    )
-                };
-                if new_width > old_width {
-                    let extra_width = new_width - old_width;
-                    let col = idx % self.cols;
-                    if idx / self.cols == self.cursor_y
-                        && col + old_width == self.cursor_x
-                        && col + new_width <= self.cols
-                    {
-                        let placeholder_idx = idx + old_width;
-                        if placeholder_idx < self.cells.len() {
-                            self.cells[placeholder_idx] = Cell {
-                                ch: '\0',
-                                suffix: String::new(),
-                                fg: style.0,
-                                bg: style.1,
-                                bold: style.2,
-                                dim: style.3,
-                                italic: style.4,
-                                underline: style.5,
-                                inverse: style.6,
-                            };
-                            self.cursor_x += extra_width;
-                        }
+    pub(super) fn repair_wide_at(&mut self, row: usize, col: usize) {
+        if row >= self.rows || col >= self.cols {
+            return;
+        }
+        let idx = row * self.cols + col;
+        let blank = self.blank_cell();
+        match self.cells[idx].kind {
+            CellKind::Single => {}
+            CellKind::WideLead => {
+                self.cells[idx] = blank.clone();
+                if col + 1 < self.cols && self.cells[idx + 1].is_wide_trail() {
+                    self.cells[idx + 1] = blank;
+                }
+            }
+            CellKind::WideTrail => {
+                self.cells[idx] = blank.clone();
+                if col > 0 && self.cells[idx - 1].is_wide_lead() {
+                    self.cells[idx - 1] = blank;
+                }
+            }
+            CellKind::WrapSpacer => {
+                self.cells[idx] = blank;
+            }
+        }
+    }
+
+    pub(super) fn repair_row_wide_cells(&mut self, row: usize) {
+        if row >= self.rows {
+            return;
+        }
+        let start = row * self.cols;
+        let wrapped = self.row_wrapped.get(row).copied().unwrap_or(false);
+        let blank = self.blank_cell();
+        for c in 0..self.cols {
+            let idx = start + c;
+            match self.cells[idx].kind {
+                CellKind::Single => {}
+                CellKind::WideLead => {
+                    if c + 1 >= self.cols || !self.cells[idx + 1].is_wide_trail() {
+                        self.cells[idx] = blank.clone();
                     }
                 }
+                CellKind::WideTrail => {
+                    if c == 0 || !self.cells[idx - 1].is_wide_lead() {
+                        self.cells[idx] = blank.clone();
+                    }
+                }
+                CellKind::WrapSpacer => {
+                    if !wrapped || c + 1 != self.cols {
+                        self.cells[idx] = blank.clone();
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn put_char(&mut self, ch: char) {
+        if !ch.is_ascii()
+            && let Some((prev_row, prev_col)) = self.last_written_cell
+            && prev_row < self.rows
+            && prev_col < self.cols
+        {
+            let prev_idx = prev_row * self.cols + prev_col;
+            if matches!(
+                self.cells[prev_idx].kind,
+                CellKind::Single | CellKind::WideLead
+            ) {
+                let (old_width, mut candidate) = {
+                    let previous = &self.cells[prev_idx];
+                    let mut text = String::with_capacity(
+                        previous.ch.len_utf8() + previous.suffix.len() + ch.len_utf8(),
+                    );
+                    text.push(previous.ch);
+                    text.push_str(&previous.suffix);
+                    (previous.display_span(), text)
+                };
+                candidate.push(ch);
+                if UnicodeSegmentation::graphemes(candidate.as_str(), true).count() == 1 {
+                    let new_width = classify_grapheme(&candidate).width as usize;
+                    self.cells[prev_idx].suffix.push(ch);
+
+                    if new_width == 2 && old_width == 1 {
+                        if prev_col + 1 < self.cols {
+                            self.repair_wide_at(prev_row, prev_col + 1);
+                            self.cells[prev_idx].kind = CellKind::WideLead;
+                            let trail = Cell::wide_trail_from(&self.cells[prev_idx]);
+                            self.cells[prev_idx + 1] = trail;
+                            if self.cursor.row == prev_row
+                                && !self.cursor.pending_wrap
+                                && self.cursor.col == prev_col + 1
+                            {
+                                if prev_col + 2 < self.cols {
+                                    self.cursor.col = prev_col + 2;
+                                } else {
+                                    self.cursor.col = self.cols - 1;
+                                    self.cursor.pending_wrap = true;
+                                }
+                            }
+                        } else if self.auto_wrap {
+                            // Expanded grapheme no longer fits in the final column:
+                            // move it to column 0 of the next row with a WrapSpacer.
+                            let mut expanded = self.cells[prev_idx].clone();
+                            expanded.kind = CellKind::WideLead;
+                            let trail = Cell::wide_trail_from(&expanded);
+                            self.cells[prev_idx] = Cell::wrap_spacer(self.fg, self.bg);
+                            self.row_wrapped[prev_row] = true;
+                            self.cursor.row = prev_row;
+                            self.cursor.col = 0;
+                            self.cursor.pending_wrap = false;
+                            self.line_feed_internal();
+                            let new_row = self.cursor.row;
+                            self.repair_wide_at(new_row, 0);
+                            self.repair_wide_at(new_row, 1);
+                            let new_idx = new_row * self.cols;
+                            self.cells[new_idx] = expanded;
+                            self.cells[new_idx + 1] = trail;
+                            self.last_written_cell = Some((new_row, 0));
+                            self.cursor.col = 2.min(self.cols - 1);
+                            self.cursor.pending_wrap = 2 >= self.cols;
+                        }
+                    } else if new_width == 1 && old_width == 2 {
+                        self.cells[prev_idx].kind = CellKind::Single;
+                        if prev_col + 1 < self.cols && self.cells[prev_idx + 1].is_wide_trail() {
+                            self.cells[prev_idx + 1] = self.blank_cell();
+                        }
+                        if self.cursor.row == prev_row {
+                            if self.cursor.pending_wrap && prev_col + 2 == self.cols {
+                                self.cursor.col = prev_col + 1;
+                                self.cursor.pending_wrap = false;
+                            } else if !self.cursor.pending_wrap && self.cursor.col == prev_col + 2 {
+                                self.cursor.col = prev_col + 1;
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
+        }
+
+        let w = classify_char(ch).width as usize;
+        if w == 0 {
+            return;
+        }
+
+        if self.cursor.pending_wrap {
+            if self.auto_wrap {
+                self.row_wrapped[self.cursor.row] = true;
+                self.cursor.col = 0;
+                self.line_feed_internal();
+            }
+            self.cursor.pending_wrap = false;
+        }
+
+        if w == 2 && self.cursor.col + 2 > self.cols {
+            if self.auto_wrap {
+                let row = self.cursor.row;
+                let last_col = self.cols - 1;
+                self.repair_wide_at(row, last_col);
+                self.cells[row * self.cols + last_col] = Cell::wrap_spacer(self.fg, self.bg);
+                self.row_wrapped[row] = true;
+                self.cursor.col = 0;
+                self.line_feed_internal();
+            } else {
+                // DECAWM disabled: a 2-column glyph cannot fit in the final column.
+                self.repair_wide_at(self.cursor.row, self.cursor.col);
+                self.last_written_cell = None;
                 return;
             }
         }
 
-        let w = char_display_width(ch);
-        if w == 0 {
-            return;
+        let row = self.cursor.row;
+        let col = self.cursor.col;
+        self.repair_wide_at(row, col);
+        if w == 2 {
+            self.repair_wide_at(row, col + 1);
         }
-        if self.cursor_x + w > self.cols {
-            if self.cursor_y < self.row_wrapped.len() {
-                self.row_wrapped[self.cursor_y] = true;
-            }
-            self.cursor_x = 0;
-            self.line_feed();
+
+        let idx = row * self.cols + col;
+        let cell = Cell {
+            ch,
+            suffix: String::new(),
+            kind: if w == 2 {
+                CellKind::WideLead
+            } else {
+                CellKind::Single
+            },
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+            italic: self.italic,
+            underline: self.underline,
+            inverse: self.inverse,
+        };
+        if w == 2 {
+            let trail = Cell::wide_trail_from(&cell);
+            self.cells[idx] = cell;
+            self.cells[idx + 1] = trail;
+        } else {
+            self.cells[idx] = cell;
         }
-        let idx = self.cursor_y * self.cols + self.cursor_x;
-        if idx < self.cells.len() {
-            self.cells[idx] = Cell {
-                ch,
-                suffix: String::new(),
-                fg: self.fg,
-                bg: self.bg,
-                bold: self.bold,
-                dim: self.dim,
-                italic: self.italic,
-                underline: self.underline,
-                inverse: self.inverse,
-            };
+        self.last_written_cell = Some((row, col));
+
+        if col + w < self.cols {
+            self.cursor.col = col + w;
+            self.cursor.pending_wrap = false;
+        } else {
+            self.cursor.col = self.cols - 1;
+            self.cursor.pending_wrap = true;
         }
-        if w == 2 && self.cursor_x + 1 < self.cols && idx + 1 < self.cells.len() {
-            self.cells[idx + 1] = Cell {
-                ch: '\0',
-                suffix: String::new(),
-                fg: self.fg,
-                bg: self.bg,
-                bold: self.bold,
-                dim: self.dim,
-                italic: self.italic,
-                underline: self.underline,
-                inverse: self.inverse,
-            };
-        }
-        self.cursor_x += w;
     }
 
-    fn previous_cell_index(&self) -> Option<usize> {
-        let (row, mut col) = if self.cursor_x > 0 {
-            (self.cursor_y, self.cursor_x - 1)
-        } else if self.cursor_y > 0 && self.row_wrapped[self.cursor_y - 1] {
-            let row = self.cursor_y - 1;
-            let start = row * self.cols;
-            let col = (0..self.cols).rev().find(|&col| {
-                let ch = self.cells[start + col].ch;
-                ch != ' ' && ch != '\0'
-            })?;
-            (row, col)
-        } else {
-            return None;
-        };
-        let idx = row * self.cols + col;
-        if self.cells[idx].ch == '\0' && col > 0 {
-            col -= 1;
-        }
-        Some(row * self.cols + col)
+    pub(super) fn backspace(&mut self) {
+        self.cursor.pending_wrap = false;
+        self.cursor.col = self.cursor.col.saturating_sub(1);
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn tab(&mut self) {
+        self.cursor.pending_wrap = false;
+        let next_tab = ((self.cursor.col / 8) + 1) * 8;
+        self.cursor.col = next_tab.min(self.cols - 1);
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn carriage_return(&mut self) {
+        self.cursor.pending_wrap = false;
+        self.cursor.col = 0;
+        self.last_written_cell = None;
     }
 
     pub(super) fn line_feed(&mut self) {
-        if self.cursor_y == self.scroll_bottom {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        self.line_feed_internal();
+    }
+
+    fn line_feed_internal(&mut self) {
+        if self.cursor.row == self.scroll_bottom {
             self.scroll_up(1);
-        } else if self.cursor_y + 1 < self.rows {
-            self.cursor_y += 1;
+        } else if self.cursor.row + 1 < self.rows {
+            self.cursor.row += 1;
         }
     }
 
+    pub(super) fn next_line(&mut self) {
+        self.cursor.pending_wrap = false;
+        self.cursor.col = 0;
+        self.last_written_cell = None;
+        self.line_feed_internal();
+    }
+
     pub(super) fn reverse_index(&mut self) {
-        if self.cursor_y == self.scroll_top {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        if self.cursor.row == self.scroll_top {
             self.scroll_down(1);
-        } else if self.cursor_y > 0 {
-            self.cursor_y -= 1;
+        } else if self.cursor.row > 0 {
+            self.cursor.row -= 1;
         }
+    }
+
+    pub(super) fn move_cursor_up(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.cursor.row = self.cursor.row.saturating_sub(count.max(1));
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn move_cursor_down(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.cursor.row = (self.cursor.row + count.max(1)).min(self.rows - 1);
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn move_cursor_right(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.cursor.col = (self.cursor.col + count.max(1)).min(self.cols - 1);
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn move_cursor_left(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.cursor.col = self.cursor.col.saturating_sub(count.max(1));
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn move_cursor_next_line(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.cursor.col = 0;
+        self.cursor.row = (self.cursor.row + count.max(1)).min(self.rows - 1);
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn move_cursor_prev_line(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.cursor.col = 0;
+        self.cursor.row = self.cursor.row.saturating_sub(count.max(1));
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn set_cursor_col(&mut self, col: usize) {
+        self.cursor.pending_wrap = false;
+        self.cursor.col = col.min(self.cols - 1);
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn set_cursor_row(&mut self, row: usize) {
+        self.cursor.pending_wrap = false;
+        self.cursor.row = row.min(self.rows - 1);
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn set_cursor_pos(&mut self, row: usize, col: usize) {
+        self.cursor.pending_wrap = false;
+        self.cursor.row = row.min(self.rows - 1);
+        self.cursor.col = col.min(self.cols - 1);
+        self.last_written_cell = None;
+    }
+
+    pub(super) fn set_cursor_visible(&mut self, visible: bool) {
+        self.cursor.visible = visible;
+    }
+
+    pub(super) fn set_auto_wrap(&mut self, enabled: bool) {
+        self.auto_wrap = enabled;
+        if !enabled {
+            self.cursor.pending_wrap = false;
+        }
+    }
+
+    pub(super) fn save_cursor(&mut self) {
+        self.saved_cursor = SavedCursor {
+            col: self.cursor.col,
+            row: self.cursor.row,
+            pending_wrap: self.cursor.pending_wrap,
+            fg: self.fg,
+            bg: self.bg,
+            bold: self.bold,
+            dim: self.dim,
+            italic: self.italic,
+            underline: self.underline,
+            inverse: self.inverse,
+        };
+    }
+
+    pub(super) fn restore_cursor(&mut self) {
+        let saved = self.saved_cursor;
+        self.cursor.col = saved.col.min(self.cols - 1);
+        self.cursor.row = saved.row.min(self.rows - 1);
+        self.cursor.pending_wrap = saved.pending_wrap && self.cursor.col + 1 == self.cols;
+        self.fg = saved.fg;
+        self.bg = saved.bg;
+        self.bold = saved.bold;
+        self.dim = saved.dim;
+        self.italic = saved.italic;
+        self.underline = saved.underline;
+        self.inverse = saved.inverse;
+        self.last_written_cell = None;
+    }
+
+    fn clear_row_range(&mut self, row: usize, start_col: usize, end_col: usize) {
+        let start_col = start_col.min(self.cols);
+        let end_col = end_col.min(self.cols);
+        if start_col >= end_col || row >= self.rows {
+            return;
+        }
+        self.repair_wide_at(row, start_col);
+        self.repair_wide_at(row, end_col - 1);
+        let row_start = row * self.cols;
+        let blank = self.blank_cell();
+        self.cells[row_start + start_col..row_start + end_col].fill(blank);
+        if end_col == self.cols {
+            self.row_wrapped[row] = false;
+        }
+    }
+
+    pub(super) fn erase_in_display(&mut self, mode: usize) {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        match mode {
+            0 => {
+                self.clear_row_range(self.cursor.row, self.cursor.col, self.cols);
+                for r in (self.cursor.row + 1)..self.rows {
+                    self.clear_row_range(r, 0, self.cols);
+                }
+            }
+            1 => {
+                for r in 0..self.cursor.row {
+                    self.clear_row_range(r, 0, self.cols);
+                }
+                self.clear_row_range(self.cursor.row, 0, self.cursor.col + 1);
+            }
+            2 | 3 => {
+                let blank = self.blank_cell();
+                self.cells.fill(blank);
+                self.row_wrapped.fill(false);
+                if mode == 3 {
+                    self.scrollback.clear();
+                    self.selection = None;
+                    self.set_viewport_top(0);
+                } else if self.viewport_top() >= self.visible_history_len() {
+                    // Clearing the live screen should reveal its next prompt even
+                    // when scroll-past-end had left the viewport below it.
+                    self.set_viewport_top(self.visible_history_len());
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn erase_in_line(&mut self, mode: usize) {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        let row = self.cursor.row;
+        let col = self.cursor.col;
+        match mode {
+            0 => self.clear_row_range(row, col, self.cols),
+            1 => self.clear_row_range(row, 0, col + 1),
+            2 => self.clear_row_range(row, 0, self.cols),
+            _ => {}
+        }
+    }
+
+    pub(super) fn erase_chars(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        let end = (self.cursor.col + count.max(1)).min(self.cols);
+        self.clear_row_range(self.cursor.row, self.cursor.col, end);
+    }
+
+    pub(super) fn delete_chars(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        let row = self.cursor.row;
+        let col = self.cursor.col;
+        let del = count.max(1).min(self.cols - col);
+        self.repair_wide_at(row, col);
+        if col + del < self.cols {
+            self.repair_wide_at(row, col + del);
+        }
+        let row_start = row * self.cols;
+        let row_end = row_start + self.cols;
+        let cur = row_start + col;
+        let moved: Vec<Cell> = self.cells[cur + del..row_end].to_vec();
+        self.cells[cur..cur + moved.len()].clone_from_slice(&moved);
+        let blank = self.blank_cell();
+        self.cells[row_end - del..row_end].fill(blank);
+        self.row_wrapped[row] = false;
+        self.repair_row_wide_cells(row);
+    }
+
+    pub(super) fn insert_chars(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        let row = self.cursor.row;
+        let col = self.cursor.col;
+        let ins = count.max(1).min(self.cols - col);
+        self.repair_wide_at(row, col);
+        let row_start = row * self.cols;
+        let row_end = row_start + self.cols;
+        let cur = row_start + col;
+        for idx in (cur + ins..row_end).rev() {
+            self.cells[idx] = self.cells[idx - ins].clone();
+        }
+        let blank = self.blank_cell();
+        self.cells[cur..cur + ins].fill(blank);
+        self.row_wrapped[row] = false;
+        self.repair_row_wide_cells(row);
+    }
+
+    pub(super) fn insert_lines(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        if self.cursor.row < self.scroll_top || self.cursor.row > self.scroll_bottom {
+            return;
+        }
+        let saved_top = self.scroll_top;
+        self.scroll_top = self.cursor.row;
+        self.scroll_down(count.max(1));
+        self.scroll_top = saved_top;
+        self.cursor.col = 0;
+    }
+
+    pub(super) fn delete_lines(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        if self.cursor.row < self.scroll_top || self.cursor.row > self.scroll_bottom {
+            return;
+        }
+        let saved_top = self.scroll_top;
+        self.scroll_top = self.cursor.row;
+        self.scroll_up(count.max(1));
+        self.scroll_top = saved_top;
+        self.cursor.col = 0;
+    }
+
+    pub(super) fn scroll_up_region(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        self.scroll_up(count.max(1));
+    }
+
+    pub(super) fn scroll_down_region(&mut self, count: usize) {
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
+        self.scroll_down(count.max(1));
+    }
+
+    pub(super) fn set_scroll_region(&mut self, top: usize, bottom: usize) {
+        if top < bottom && bottom < self.rows {
+            self.scroll_top = top;
+            self.scroll_bottom = bottom;
+        } else {
+            self.scroll_top = 0;
+            self.scroll_bottom = self.rows - 1;
+        }
+        self.cursor.col = 0;
+        self.cursor.row = 0;
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
     }
 
     pub(super) fn scroll_up(&mut self, count: usize) {
@@ -215,14 +604,6 @@ impl TerminalGrid {
         }
     }
 
-    pub(super) fn clear_range(&mut self, start_idx: usize, end_idx: usize) {
-        let blank = self.blank_cell();
-        let end = end_idx.min(self.cells.len());
-        if start_idx < end {
-            self.cells[start_idx..end].fill(blank);
-        }
-    }
-
     pub(super) fn enter_alt_screen(&mut self) {
         if self.alt_screen.is_some() {
             return;
@@ -232,24 +613,60 @@ impl TerminalGrid {
             vec![Cell::default(); self.cols * self.rows],
         );
         let main_wrapped = std::mem::replace(&mut self.row_wrapped, vec![false; self.rows]);
-        self.alt_screen = Some((main, main_wrapped, self.cursor_x, self.cursor_y));
-        self.cursor_x = 0;
-        self.cursor_y = 0;
+        self.alt_screen = Some(AltScreenBackup {
+            cols: self.cols,
+            rows: self.rows,
+            cells: main,
+            row_wrapped: main_wrapped,
+            cursor: self.cursor,
+            saved_cursor: self.saved_cursor,
+            scroll_top: self.scroll_top,
+            scroll_bottom: self.scroll_bottom,
+            auto_wrap: self.auto_wrap,
+        });
+        self.cursor = Cursor::default();
+        self.saved_cursor = SavedCursor::default();
+        self.last_written_cell = None;
+        self.auto_wrap = true;
+        self.scroll_top = 0;
+        self.scroll_bottom = self.rows - 1;
         self.viewport_top = 0;
         self.h_scroll_offset = 0;
         self.selection = None;
     }
 
     pub(super) fn leave_alt_screen(&mut self) {
-        if let Some((main, main_wrapped, cx, cy)) = self.alt_screen.take() {
+        if let Some(backup) = self.alt_screen.take() {
             let mut restored = vec![Cell::default(); self.cols * self.rows];
-            let copy_len = restored.len().min(main.len());
-            restored[..copy_len].clone_from_slice(&main[..copy_len]);
+            let mut restored_wrapped = vec![false; self.rows];
+            let copy_rows = backup.rows.min(self.rows);
+            let copy_cols = backup.cols.min(self.cols);
+            for (r, wrapped) in restored_wrapped.iter_mut().enumerate().take(copy_rows) {
+                *wrapped = backup.row_wrapped.get(r).copied().unwrap_or(false);
+                let src_start = r * backup.cols;
+                let dst_start = r * self.cols;
+                restored[dst_start..dst_start + copy_cols]
+                    .clone_from_slice(&backup.cells[src_start..src_start + copy_cols]);
+            }
             self.cells = restored;
-            self.row_wrapped = main_wrapped;
-            self.row_wrapped.resize(self.rows, false);
-            self.cursor_x = cx.min(self.cols - 1);
-            self.cursor_y = cy.min(self.rows - 1);
+            self.row_wrapped = restored_wrapped;
+            for r in 0..self.rows {
+                self.repair_row_wide_cells(r);
+            }
+            self.cursor = backup.cursor;
+            self.cursor.col = self.cursor.col.min(self.cols - 1);
+            self.cursor.row = self.cursor.row.min(self.rows - 1);
+            self.cursor.pending_wrap = self.cursor.pending_wrap && self.cursor.col + 1 == self.cols;
+            self.saved_cursor = backup.saved_cursor;
+            self.auto_wrap = backup.auto_wrap;
+            if backup.scroll_top < backup.scroll_bottom && backup.scroll_bottom < self.rows {
+                self.scroll_top = backup.scroll_top;
+                self.scroll_bottom = backup.scroll_bottom;
+            } else {
+                self.scroll_top = 0;
+                self.scroll_bottom = self.rows - 1;
+            }
+            self.last_written_cell = None;
             self.selection = None;
             self.set_viewport_top(self.scrollback.len());
         }
@@ -264,54 +681,4 @@ impl TerminalGrid {
         self.underline = false;
         self.inverse = false;
     }
-}
-
-fn char_display_width(ch: char) -> usize {
-    let cp = ch as u32;
-    if matches!(
-        cp,
-        0x0300..=0x036F
-            | 0x1AB0..=0x1AFF
-            | 0x1DC0..=0x1DFF
-            | 0x200B..=0x200F
-            | 0x20D0..=0x20FF
-            | 0xFE00..=0xFE0F
-            | 0xE0100..=0xE01EF
-            | 0x1F3FB..=0x1F3FF
-            | 0xE0020..=0xE007F
-    ) {
-        return 0;
-    }
-    if matches!(
-        cp,
-        0x1100..=0x115F
-            | 0x231A..=0x231B
-            | 0x2329..=0x232A
-            | 0x23E9..=0x23FA
-            | 0x25FD..=0x25FE
-            | 0x2600..=0x27BF
-            | 0x2934..=0x2935
-            | 0x2B05..=0x2B55
-            | 0x2E80..=0x303E
-            | 0x3040..=0xA4CF
-            | 0xAC00..=0xD7A3
-            | 0xF900..=0xFAFF
-            | 0xFE10..=0xFE19
-            | 0xFE30..=0xFE6F
-            | 0xFF00..=0xFF60
-            | 0xFFE0..=0xFFE6
-            | 0x1F000..=0x1FAFF
-            | 0x20000..=0x2FFFF
-            | 0x30000..=0x3FFFF
-    ) {
-        return 2;
-    }
-    1
-}
-
-fn grapheme_display_width(grapheme: &str) -> usize {
-    if grapheme.contains('\u{20e3}') {
-        return 2;
-    }
-    grapheme.chars().map(char_display_width).max().unwrap_or(0)
 }

@@ -77,24 +77,39 @@ impl TerminalGrid {
     }
 
     pub fn select_word_at(&mut self, view_row: usize, view_col: usize) {
-        let (abs_line, col) = self.view_to_abs(view_row, view_col);
+        let (abs_line, mut col) = self.view_to_abs(view_row, view_col);
         let row = self.abs_row_slice(abs_line);
         if col >= row.len() {
             self.selection = None;
             return;
         }
-        let is_word =
-            |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '~' | ':');
-        if !is_word(row[col].ch) {
+        if row[col].is_wide_trail() && col > 0 {
+            col -= 1;
+        }
+        if row[col].is_wrap_spacer() {
             self.selection = Some(((abs_line, col), (abs_line, col)));
             return;
         }
+        let is_word =
+            |ch: char| ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.' | '/' | '~' | ':');
+        if !is_word(row[col].ch) {
+            let end = if row[col].is_wide_lead() && col + 1 < row.len() {
+                col + 1
+            } else {
+                col
+            };
+            self.selection = Some(((abs_line, col), (abs_line, end)));
+            return;
+        }
         let mut start = col;
-        while start > 0 && is_word(row[start - 1].ch) {
+        while start > 0 && !row[start - 1].is_non_character() && is_word(row[start - 1].ch) {
             start -= 1;
         }
         let mut end = col;
-        while end + 1 < row.len() && is_word(row[end + 1].ch) {
+        while end + 1 < row.len() && !row[end + 1].is_non_character() && is_word(row[end + 1].ch) {
+            end += 1;
+        }
+        if row[end].is_wide_lead() && end + 1 < row.len() {
             end += 1;
         }
         self.selection = Some(((abs_line, start), (abs_line, end)));
@@ -152,16 +167,19 @@ impl TerminalGrid {
         let mut out = String::new();
         for abs_line in start.0..=end.0 {
             let (row, wrapped) = self.abs_row_with_wrap(abs_line);
-            let c_start = if abs_line == start.0 { start.1 } else { 0 };
+            let mut c_start = if abs_line == start.0 { start.1 } else { 0 };
             let c_end = if abs_line == end.0 {
                 end.1.min(row.len().saturating_sub(1))
             } else {
                 row.len().saturating_sub(1)
             };
+            if c_start < row.len() && row[c_start].is_wide_trail() && c_start > 0 {
+                c_start -= 1;
+            }
             let mut line = String::new();
             if c_start < row.len() && c_start <= c_end {
                 for cell in &row[c_start..=c_end] {
-                    if cell.ch != '\0' {
+                    if !cell.is_non_character() {
                         line.push(cell.ch);
                         line.push_str(&cell.suffix);
                     }
@@ -220,7 +238,7 @@ impl TerminalGrid {
         let last = (0..scrollback_len + self.rows).rev().find(|&index| {
             self.abs_row_slice(index)
                 .iter()
-                .any(|cell| cell.ch != ' ' && cell.ch != '\0' || !cell.suffix.is_empty())
+                .any(|cell| !cell.is_non_character() && (cell.ch != ' ' || !cell.suffix.is_empty()))
         });
         let Some(last) = last else {
             return Vec::new();

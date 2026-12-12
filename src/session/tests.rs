@@ -398,10 +398,12 @@ mod preview_tests {
             TerminalCell {
                 ch: '👍',
                 suffix: "🏽".to_string(),
+                kind: crate::terminal::CellKind::WideLead,
                 ..TerminalCell::default()
             },
             TerminalCell {
                 ch: '\0',
+                kind: crate::terminal::CellKind::WideTrail,
                 ..TerminalCell::default()
             },
         ];
@@ -767,5 +769,26 @@ mod preview_tests {
             refresh_preview(&pane.area, &grid, &pane.preview);
         }
         assert_eq!(label.text().as_str(), "/tmp/changed");
+    }
+
+    #[test]
+    #[ignore = "requires a graphical display"]
+    fn cell_metrics_follow_theme_before_snapshot() {
+        gtk::init().expect("GTK initialization failed");
+        let shared_theme = Rc::new(RefCell::new(theme()));
+        let pane = TerminalSessionPane::new("/tmp", shared_theme.clone(), |_| {}, |_, _| {});
+        let (base_w, base_h) = pane.area.measure_cell_metrics();
+        assert!(base_w >= 6.0 && base_h >= 10.0);
+
+        shared_theme.borrow_mut().column_spacing = 1.5;
+        let (spaced_w, spaced_h) = pane.area.measure_cell_metrics();
+        assert!(spaced_w > base_w * 1.3);
+        assert!((spaced_h - base_h).abs() < 0.01);
+
+        shared_theme.borrow_mut().column_spacing = 1.0;
+        shared_theme.borrow_mut().zoom_percent = 150;
+        let (zoomed_w, zoomed_h) = pane.area.measure_cell_metrics();
+        assert!(zoomed_w > base_w * 1.2);
+        assert!(zoomed_h > base_h * 1.2);
     }
 }

@@ -1,26 +1,14 @@
-use super::grid::{Cell, TermColor, TerminalGrid};
+use super::grid::{Cell, CellKind, TermColor, TerminalGrid};
 use crate::color::Rgb;
 
 impl TerminalGrid {
     pub fn encode_snapshot(&self) -> Vec<u8> {
-        let is_blank = |cell: &Cell| {
-            cell.ch == ' '
-                && cell.suffix.is_empty()
-                && cell.fg == TermColor::DefaultFg
-                && cell.bg == TermColor::DefaultBg
-                && !cell.bold
-                && !cell.dim
-                && !cell.italic
-                && !cell.underline
-                && !cell.inverse
-        };
-
         let mut last_screen_row: Option<usize> = None;
         for r in (0..self.rows).rev() {
             let start = r * self.cols;
             if self.cells[start..start + self.cols]
                 .iter()
-                .any(|c| !is_blank(c))
+                .any(|c| !c.is_blank_default())
             {
                 last_screen_row = Some(r);
                 break;
@@ -28,7 +16,8 @@ impl TerminalGrid {
         }
 
         let mut screen_count = last_screen_row.map(|r| r + 1).unwrap_or(0);
-        if self.alt_screen.is_none() && last_screen_row == Some(self.cursor_y) && screen_count > 0 {
+        if self.alt_screen.is_none() && last_screen_row == Some(self.cursor.row) && screen_count > 0
+        {
             screen_count -= 1;
         }
         let total = self.scrollback.len() + screen_count;
@@ -65,7 +54,7 @@ impl TerminalGrid {
                 )
             };
             let mut len = row_slice.len();
-            while len > 0 && is_blank(&row_slice[len - 1]) {
+            while len > 0 && row_slice[len - 1].is_blank_default() {
                 len -= 1;
             }
             let len = len.min(u16::MAX as usize);
@@ -73,11 +62,18 @@ impl TerminalGrid {
             out.extend_from_slice(&(len as u16).to_le_bytes());
             for cell in &row_slice[..len] {
                 out.extend_from_slice(&(cell.ch as u32).to_le_bytes());
+                let kind_bits = match cell.kind {
+                    CellKind::Single => 0u8,
+                    CellKind::WideLead => 1u8,
+                    CellKind::WideTrail => 2u8,
+                    CellKind::WrapSpacer => 3u8,
+                };
                 let flags = u8::from(cell.bold)
                     | (u8::from(cell.dim) << 1)
                     | (u8::from(cell.italic) << 2)
                     | (u8::from(cell.underline) << 3)
-                    | (u8::from(cell.inverse) << 4);
+                    | (u8::from(cell.inverse) << 4)
+                    | (kind_bits << 5);
                 out.push(flags);
                 write_color(&mut out, cell.fg);
                 write_color(&mut out, cell.bg);
@@ -175,9 +171,18 @@ impl TerminalGrid {
                 } else {
                     String::new()
                 };
+                let ch = char::from_u32(ch_u32).unwrap_or(' ');
+                let kind = match (flags >> 5) & 0b11 {
+                    1 => CellKind::WideLead,
+                    2 => CellKind::WideTrail,
+                    3 => CellKind::WrapSpacer,
+                    _ if ch == '\0' => CellKind::WideTrail,
+                    _ => CellKind::Single,
+                };
                 row.push(Cell {
-                    ch: char::from_u32(ch_u32).unwrap_or(' '),
+                    ch,
                     suffix,
+                    kind,
                     fg,
                     bg,
                     bold: (flags & 1) != 0,
@@ -187,6 +192,7 @@ impl TerminalGrid {
                     inverse: (flags & 16) != 0,
                 });
             }
+            normalize_restored_row(&mut row, wrapped);
             lines.push((row, wrapped));
         }
 
@@ -200,7 +206,9 @@ impl TerminalGrid {
         self.scrollback.clear();
         let sb_skip = overflow.saturating_sub(self.max_scrollback);
         for (row, wrapped) in lines.iter().take(overflow).skip(sb_skip) {
-            self.scrollback.push_back((trim_blank_tail(row), *wrapped));
+            let mut trimmed = trim_blank_tail(row);
+            normalize_restored_row(&mut trimmed, *wrapped);
+            self.scrollback.push_back((trimmed, *wrapped));
         }
 
         self.cells.fill(Cell::default());
@@ -213,32 +221,54 @@ impl TerminalGrid {
             let copy_len = row.len().min(self.cols);
             self.cells[i * self.cols..i * self.cols + copy_len].clone_from_slice(&row[..copy_len]);
             self.row_wrapped[i] = wrapped;
+            self.repair_row_wide_cells(i);
             screen_rows_used = i + 1;
         }
-        self.cursor_x = 0;
-        self.cursor_y = screen_rows_used.min(self.rows - 1);
+        self.cursor.col = 0;
+        self.cursor.row = screen_rows_used.min(self.rows - 1);
+        self.cursor.pending_wrap = false;
+        self.last_written_cell = None;
         self.set_viewport_top(self.scrollback.len());
+    }
+}
+
+fn normalize_restored_row(row: &mut [Cell], wrapped: bool) {
+    // Legacy WSB1/WSB2 snapshots encoded wide continuations as '\0' without marking the lead cell.
+    for i in 0..row.len() {
+        if row[i].kind == CellKind::Single
+            && i + 1 < row.len()
+            && row[i + 1].kind == CellKind::WideTrail
+        {
+            row[i].kind = CellKind::WideLead;
+        }
+    }
+    let len = row.len();
+    for i in 0..len {
+        match row[i].kind {
+            CellKind::Single => {}
+            CellKind::WideLead => {
+                if i + 1 >= len || !row[i + 1].is_wide_trail() {
+                    row[i] = Cell::default();
+                }
+            }
+            CellKind::WideTrail => {
+                if i == 0 || !row[i - 1].is_wide_lead() {
+                    row[i] = Cell::default();
+                }
+            }
+            CellKind::WrapSpacer => {
+                if !wrapped || i + 1 != len {
+                    row[i] = Cell::default();
+                }
+            }
+        }
     }
 }
 
 pub(super) fn trim_blank_tail(cells: &[Cell]) -> Vec<Cell> {
     let mut len = cells.len();
-    while len > 0 {
-        let c = &cells[len - 1];
-        if c.ch == ' '
-            && c.suffix.is_empty()
-            && c.fg == TermColor::DefaultFg
-            && c.bg == TermColor::DefaultBg
-            && !c.bold
-            && !c.dim
-            && !c.italic
-            && !c.underline
-            && !c.inverse
-        {
-            len -= 1;
-        } else {
-            break;
-        }
+    while len > 0 && cells[len - 1].is_blank_default() {
+        len -= 1;
     }
     cells[..len].to_vec()
 }
