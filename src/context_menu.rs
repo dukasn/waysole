@@ -6,6 +6,14 @@ where
     W: IsA<gtk::Widget>,
     F: Fn(&gtk::Widget) -> gtk::PopoverMenu + 'static,
 {
+    attach_context_menu_at(widget, move |host, _, _| build_menu(host));
+}
+
+pub(crate) fn attach_context_menu_at<W, F>(widget: &W, build_menu: F)
+where
+    W: IsA<gtk::Widget>,
+    F: Fn(&gtk::Widget, f64, f64) -> gtk::PopoverMenu + 'static,
+{
     let gesture = gtk::GestureClick::builder().button(3).build();
     let target = widget.clone().upcast::<gtk::Widget>().downgrade();
     gesture.connect_pressed(move |gesture, _, x, y| {
@@ -27,7 +35,7 @@ where
             return;
         };
         gesture.set_state(gtk::EventSequenceState::Claimed);
-        let popover = build_menu(&host);
+        let popover = build_menu(&host, x, y);
         popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
             point.x() as i32,
             point.y() as i32,

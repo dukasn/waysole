@@ -1,4 +1,5 @@
 use super::grid::{TermColor, TerminalEvent, TerminalGrid};
+use super::links::parse_osc8;
 use crate::color::Rgb;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,10 +43,10 @@ impl VtParser {
                     _ => {}
                 },
                 ParseState::Csi => self.handle_csi(byte, grid),
-                ParseState::Osc => self.handle_osc(byte, events),
+                ParseState::Osc => self.handle_osc(byte, grid, events),
                 ParseState::OscEsc => {
                     if byte == b'\\' {
-                        self.dispatch_osc(events);
+                        self.dispatch_osc(grid, events);
                         self.state = ParseState::Ground;
                     } else {
                         self.osc_buf.push(0x1b);
@@ -289,22 +290,22 @@ impl VtParser {
         }
     }
 
-    fn handle_osc(&mut self, byte: u8, events: &mut Vec<TerminalEvent>) {
+    fn handle_osc(&mut self, byte: u8, grid: &mut TerminalGrid, events: &mut Vec<TerminalEvent>) {
         match byte {
             0x07 => {
-                self.dispatch_osc(events);
+                self.dispatch_osc(grid, events);
                 self.state = ParseState::Ground;
             }
             0x1b => self.state = ParseState::OscEsc,
             _ => {
-                if self.osc_buf.len() < 1024 {
+                if self.osc_buf.len() < 2048 {
                     self.osc_buf.push(byte);
                 }
             }
         }
     }
 
-    fn dispatch_osc(&self, events: &mut Vec<TerminalEvent>) {
+    fn dispatch_osc(&self, grid: &mut TerminalGrid, events: &mut Vec<TerminalEvent>) {
         let Ok(raw) = std::str::from_utf8(&self.osc_buf) else {
             return;
         };
@@ -321,6 +322,11 @@ impl VtParser {
             "7" => {
                 if let Some(path) = parse_osc7_path(payload) {
                     events.push(TerminalEvent::CwdChanged(path));
+                }
+            }
+            "8" => {
+                if let Some(link) = parse_osc8(payload) {
+                    grid.set_active_hyperlink(link);
                 }
             }
             "11" => {

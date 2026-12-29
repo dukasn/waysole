@@ -1,12 +1,15 @@
+use super::links::open_link_target;
 use super::theme::map_terminal_event;
 use super::*;
-use crate::context_menu::{append_context_action, attach_context_menu, make_context_popover};
+use crate::context_menu::{append_context_action, attach_context_menu_at, make_context_popover};
 use gtk::gio;
+use std::path::PathBuf;
 
 pub struct TerminalSessionPane {
     pub(super) root: gtk::Box,
     pub(super) area: TerminalCanvas,
     pub(super) cwd: String,
+    pub(super) live_cwd: Rc<RefCell<PathBuf>>,
     pub(super) focus_when_mapped: Rc<Cell<bool>>,
     pub(super) grid: Arc<Mutex<TerminalGrid>>,
     pub(super) pty: Rc<RefCell<Option<Arc<PtyHandle>>>>,
@@ -68,6 +71,9 @@ impl TerminalSessionPane {
         let pty: Rc<RefCell<Option<Arc<PtyHandle>>>> = Rc::new(RefCell::new(None));
         let on_event: Rc<dyn Fn(SessionEvent)> = Rc::new(on_event);
         let preview = Rc::new(RefCell::new(PreviewCache::new(cwd)));
+        let live_cwd = Rc::new(RefCell::new(expand_tilde(cwd)));
+        let last_hover_xy: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
+        let last_hover_cell: Rc<Cell<Option<(usize, usize)>>> = Rc::new(Cell::new(None));
 
         {
             let imp = area.imp();
@@ -153,16 +159,31 @@ impl TerminalSessionPane {
             });
         }
 
-        // Click to focus, double/triple-click to select word/line
+        // Click to focus, Ctrl+Click to open links, double/triple-click to select word/line
         {
             let click = gtk::GestureClick::builder().button(1).build();
             let area_ref = area.clone();
             let grid = grid.clone();
-            click.connect_pressed(move |_, n_press, x, y| {
+            let live_cwd = live_cwd.clone();
+            click.connect_pressed(move |gesture, n_press, x, y| {
                 area_ref.grab_focus();
                 area_ref.reset_cursor_blink();
                 let (cell_w, cell_h) = area_ref.imp().cell_metrics.get();
                 let (view_row, view_col) = point_to_cell(x, y, cell_w, cell_h);
+                let ctrl = gesture
+                    .current_event_state()
+                    .contains(gtk::gdk::ModifierType::CONTROL_MASK);
+                if n_press == 1 && ctrl {
+                    let link = grid.lock().ok().and_then(|locked| {
+                        let cwd = live_cwd.borrow();
+                        locked.link_at(view_row, view_col, Some(cwd.as_path()))
+                    });
+                    if let Some(link) = link {
+                        gesture.set_state(gtk::EventSequenceState::Claimed);
+                        open_link_target(area_ref.upcast_ref(), &link.target);
+                        return;
+                    }
+                }
                 if let Ok(mut locked) = grid.lock() {
                     match n_press {
                         2 => locked.select_word_at(view_row, view_col),
@@ -173,6 +194,51 @@ impl TerminalSessionPane {
                 area_ref.queue_draw();
             });
             area.add_controller(click);
+        }
+
+        // Ctrl+hover link highlighting & pointer cursor
+        {
+            let motion = gtk::EventControllerMotion::new();
+            {
+                let area_ref = area.clone();
+                let grid = grid.clone();
+                let live_cwd = live_cwd.clone();
+                let last_hover_xy = last_hover_xy.clone();
+                let last_hover_cell = last_hover_cell.clone();
+                motion.connect_motion(move |ctrl, x, y| {
+                    last_hover_xy.set(Some((x, y)));
+                    let ctrl_held = ctrl
+                        .current_event_state()
+                        .contains(gtk::gdk::ModifierType::CONTROL_MASK);
+                    if !ctrl_held {
+                        last_hover_cell.set(None);
+                        area_ref.set_hovered_link(None);
+                        return;
+                    }
+                    let (cell_w, cell_h) = area_ref.imp().cell_metrics.get();
+                    let cell = point_to_cell(x, y, cell_w, cell_h);
+                    if last_hover_cell.get() == Some(cell) {
+                        return;
+                    }
+                    last_hover_cell.set(Some(cell));
+                    let link = grid.lock().ok().and_then(|locked| {
+                        let cwd = live_cwd.borrow();
+                        locked.link_at(cell.0, cell.1, Some(cwd.as_path()))
+                    });
+                    area_ref.set_hovered_link(link);
+                });
+            }
+            {
+                let area_ref = area.clone();
+                let last_hover_xy = last_hover_xy.clone();
+                let last_hover_cell = last_hover_cell.clone();
+                motion.connect_leave(move |_| {
+                    last_hover_xy.set(None);
+                    last_hover_cell.set(None);
+                    area_ref.set_hovered_link(None);
+                });
+            }
+            area.add_controller(motion);
         }
 
         // Drag to select text
@@ -222,14 +288,22 @@ impl TerminalSessionPane {
         {
             let grid = grid.clone();
             let pty = pty.clone();
+            let live_cwd = live_cwd.clone();
             let area_weak = area.downgrade();
-            attach_context_menu(&area, move |anchor| {
+            attach_context_menu_at(&area, move |anchor, x, y| {
                 let area = area_weak.upgrade().expect("terminal canvas unavailable");
+                let (cell_w, cell_h) = area.imp().cell_metrics.get();
+                let (view_row, view_col) = point_to_cell(x, y, cell_w, cell_h);
+                let link = grid.lock().ok().and_then(|locked| {
+                    let cwd = live_cwd.borrow();
+                    locked.link_at(view_row, view_col, Some(cwd.as_path()))
+                });
                 make_terminal_context_menu(
                     anchor,
                     area.upcast_ref(),
                     &grid,
                     &pty,
+                    link,
                     &append_context_menu,
                 )
             });
@@ -343,8 +417,23 @@ impl TerminalSessionPane {
             let grid = grid.clone();
             let area_ref = area.clone();
             let im = im_context.clone();
+            let live_cwd_key = live_cwd.clone();
+            let last_hover_xy_key = last_hover_xy.clone();
+            let last_hover_cell_key = last_hover_cell.clone();
             key_ctrl.connect_key_pressed(move |ctrl_ref, keyval, _keycode, state| {
                 area_ref.reset_cursor_blink();
+                if matches!(keyval, gtk::gdk::Key::Control_L | gtk::gdk::Key::Control_R)
+                    && let Some((x, y)) = last_hover_xy_key.get()
+                {
+                    let (cell_w, cell_h) = area_ref.imp().cell_metrics.get();
+                    let cell = point_to_cell(x, y, cell_w, cell_h);
+                    last_hover_cell_key.set(Some(cell));
+                    let link = grid.lock().ok().and_then(|locked| {
+                        let cwd = live_cwd_key.borrow();
+                        locked.link_at(cell.0, cell.1, Some(cwd.as_path()))
+                    });
+                    area_ref.set_hovered_link(link);
+                }
                 let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
                 let shift = state.contains(gtk::gdk::ModifierType::SHIFT_MASK);
                 let alt = state.contains(gtk::gdk::ModifierType::ALT_MASK);
@@ -388,6 +477,16 @@ impl TerminalSessionPane {
                 }
                 gtk::glib::Propagation::Proceed
             });
+            {
+                let area_ref = area.clone();
+                let last_hover_cell_rel = last_hover_cell.clone();
+                key_ctrl.connect_key_released(move |_, keyval, _, _| {
+                    if matches!(keyval, gtk::gdk::Key::Control_L | gtk::gdk::Key::Control_R) {
+                        last_hover_cell_rel.set(None);
+                        area_ref.set_hovered_link(None);
+                    }
+                });
+            }
             area.add_controller(key_ctrl);
         }
 
@@ -402,6 +501,7 @@ impl TerminalSessionPane {
             root,
             area,
             cwd: cwd.to_string(),
+            live_cwd,
             focus_when_mapped,
             grid,
             pty,
@@ -457,6 +557,7 @@ impl TerminalSessionPane {
             let on_event = self.on_event.clone();
             let preview = self.preview.clone();
             let pty = self.pty.clone();
+            let live_cwd = self.live_cwd.clone();
             let mut last_cwd = self.cwd.clone();
             let mut last_cwd_poll = std::time::Instant::now();
             let last_cursor = Cell::new(None);
@@ -482,6 +583,9 @@ impl TerminalSessionPane {
                 loop {
                     match event_rx.try_recv() {
                         Ok(term_event) => {
+                            if let TerminalEvent::CwdChanged(ref path) = term_event {
+                                *live_cwd.borrow_mut() = expand_tilde(path);
+                            }
                             let mapped = map_terminal_event(term_event, || area.error_bell());
                             on_event(mapped);
                         }
@@ -517,6 +621,7 @@ impl TerminalSessionPane {
                     if let Some(current_dir) = current_dir
                         && current_dir != last_cwd
                     {
+                        *live_cwd.borrow_mut() = expand_tilde(&current_dir);
                         last_cwd = current_dir.clone();
                         on_event(SessionEvent::CwdChanged(current_dir));
                     }
@@ -612,10 +717,41 @@ pub(super) fn make_terminal_context_menu(
     terminal: &gtk::Widget,
     grid: &Arc<Mutex<TerminalGrid>>,
     pty: &Rc<RefCell<Option<Arc<PtyHandle>>>>,
+    link: Option<LinkMatch>,
     append_menu: &impl Fn(&gio::Menu, &gio::SimpleActionGroup),
 ) -> gtk::PopoverMenu {
     let menu = gio::Menu::new();
     let actions = gio::SimpleActionGroup::new();
+    if let Some(link) = link {
+        let link_section = gio::Menu::new();
+        let target_open = link.target.clone();
+        let terminal_open = terminal.downgrade();
+        append_context_action(
+            &link_section,
+            &actions,
+            "open-link",
+            "Open Link",
+            move || {
+                if let Some(terminal) = terminal_open.upgrade() {
+                    open_link_target(&terminal, &target_open);
+                }
+            },
+        );
+        let copy_value = link.target.copy_text();
+        let terminal_copy = terminal.downgrade();
+        append_context_action(
+            &link_section,
+            &actions,
+            "copy-link",
+            "Copy Link Address",
+            move || {
+                if let Some(terminal) = terminal_copy.upgrade() {
+                    terminal.clipboard().set_text(&copy_value);
+                }
+            },
+        );
+        menu.append_section(None, &link_section);
+    }
     let edit = gio::Menu::new();
     let selected = grid
         .lock()

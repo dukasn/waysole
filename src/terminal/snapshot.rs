@@ -183,6 +183,7 @@ impl TerminalGrid {
                     ch,
                     suffix,
                     kind,
+                    link_id: None,
                     fg,
                     bg,
                     bold: (flags & 1) != 0,

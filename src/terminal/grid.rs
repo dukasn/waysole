@@ -1,3 +1,4 @@
+use super::links::{HyperlinkId, HyperlinkTable};
 use super::snapshot::trim_blank_tail;
 use super::width::classify_cell;
 use crate::color::Rgb;
@@ -27,6 +28,7 @@ pub struct Cell {
     pub ch: char,
     pub suffix: String,
     pub kind: CellKind,
+    pub link_id: Option<HyperlinkId>,
     pub fg: TermColor,
     pub bg: TermColor,
     pub bold: bool,
@@ -42,6 +44,7 @@ impl Default for Cell {
             ch: ' ',
             suffix: String::new(),
             kind: CellKind::Single,
+            link_id: None,
             fg: TermColor::DefaultFg,
             bg: TermColor::DefaultBg,
             bold: false,
@@ -86,6 +89,7 @@ impl Cell {
         self.kind == CellKind::Single
             && self.ch == ' '
             && self.suffix.is_empty()
+            && self.link_id.is_none()
             && self.fg == TermColor::DefaultFg
             && self.bg == TermColor::DefaultBg
             && !self.bold
@@ -100,6 +104,7 @@ impl Cell {
             ch: '\0',
             suffix: String::new(),
             kind: CellKind::WideTrail,
+            link_id: lead.link_id,
             fg: lead.fg,
             bg: lead.bg,
             bold: lead.bold,
@@ -115,6 +120,7 @@ impl Cell {
             ch: ' ',
             suffix: String::new(),
             kind: CellKind::WrapSpacer,
+            link_id: None,
             fg,
             bg,
             bold: false,
@@ -186,6 +192,7 @@ pub(super) struct AltScreenBackup {
     pub scroll_top: usize,
     pub scroll_bottom: usize,
     pub auto_wrap: bool,
+    pub active_hyperlink: Option<HyperlinkId>,
 }
 
 #[derive(Clone, Debug)]
@@ -217,6 +224,8 @@ pub struct TerminalGrid {
     pub(super) scroll_top: usize,
     pub(super) scroll_bottom: usize,
     pub(super) alt_screen: Option<AltScreenBackup>,
+    pub(super) hyperlinks: HyperlinkTable,
+    pub(super) active_hyperlink: Option<HyperlinkId>,
     pub(super) fg: TermColor,
     pub(super) bg: TermColor,
     pub(super) bold: bool,
@@ -249,6 +258,8 @@ impl TerminalGrid {
             scroll_top: 0,
             scroll_bottom: rows - 1,
             alt_screen: None,
+            hyperlinks: HyperlinkTable::default(),
+            active_hyperlink: None,
             fg: TermColor::DefaultFg,
             bg: TermColor::DefaultBg,
             bold: false,

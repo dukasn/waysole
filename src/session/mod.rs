@@ -1,3 +1,4 @@
+mod links;
 mod pane;
 mod preview;
 mod theme;
@@ -8,7 +9,8 @@ pub use theme::{SessionEvent, TerminalTheme};
 use crate::color::Rgb;
 use crate::palette::find_palette;
 use crate::terminal::{
-    Cell as TerminalCell, PtyHandle, TermColor, TerminalEvent, TerminalGrid, resolve_indexed_color,
+    Cell as TerminalCell, LinkMatch, PtyHandle, TermColor, TerminalEvent, TerminalGrid,
+    expand_tilde, resolve_indexed_color,
 };
 use gtk::glib;
 use gtk::prelude::*;
@@ -49,6 +51,7 @@ pub(super) mod imp {
         pub on_resize: RefCell<Option<ResizeCallback>>,
         pub cursor_blink_visible: Cell<bool>,
         pub cursor_blink_source: RefCell<Option<glib::SourceId>>,
+        pub hovered_link: RefCell<Option<LinkMatch>>,
     }
 
     #[glib::object_subclass]
@@ -152,6 +155,7 @@ pub(super) mod imp {
             let visible_cols = target_cols.min(locked.cols.saturating_sub(h_off));
 
             let resolve = |tc: TermColor| th.resolve_color(tc);
+            let hovered_link = self.hovered_link.borrow().clone();
 
             let mut run_buf = String::with_capacity(128);
             for r in 0..visible_rows {
@@ -205,6 +209,20 @@ pub(super) mod imp {
                         &Rgb(53, 132, 228).to_rgba(0.35),
                         &gtk::graphene::Rect::new(x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)),
                     );
+                }
+
+                if let Some(link) = hovered_link.as_ref() {
+                    let link_rgba = Rgb(53, 132, 228).to_rgba(0.95);
+                    for (link_c0, link_c1) in
+                        link.row_highlight_ranges(abs_line, h_off, visible_cols)
+                    {
+                        let x0 = (pad_x + link_c0 as f64 * cell_w) as f32;
+                        let width = ((link_c1 - link_c0 + 1) as f64 * cell_w) as f32;
+                        snapshot.append_color(
+                            &link_rgba,
+                            &gtk::graphene::Rect::new(x0, (y + cell_h - 1.5) as f32, width, 1.5),
+                        );
+                    }
                 }
 
                 // Pass 2: batched ASCII runs and complete Unicode grapheme clusters.
@@ -453,6 +471,20 @@ impl TerminalCanvas {
                 .borrow()
                 .with_palette_override(imp.palette_override.borrow().as_deref()),
         )
+    }
+
+    pub(super) fn set_hovered_link(&self, link: Option<LinkMatch>) {
+        let mut slot = self.imp().hovered_link.borrow_mut();
+        if *slot == link {
+            return;
+        }
+        let cursor_name = if link.is_some() { "pointer" } else { "text" };
+        let tooltip = link.as_ref().map(|m| m.target.display_label());
+        *slot = link;
+        drop(slot);
+        self.set_cursor_from_name(Some(cursor_name));
+        self.set_tooltip_text(tooltip.as_deref());
+        self.queue_draw();
     }
 
     pub(super) fn measure_cell_metrics(&self) -> (f64, f64) {

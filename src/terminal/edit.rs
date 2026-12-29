@@ -9,6 +9,7 @@ impl TerminalGrid {
             ch: ' ',
             suffix: String::new(),
             kind: CellKind::Single,
+            link_id: None,
             fg: self.fg,
             bg: self.bg,
             bold: false,
@@ -205,6 +206,7 @@ impl TerminalGrid {
             } else {
                 CellKind::Single
             },
+            link_id: self.active_hyperlink,
             fg: self.fg,
             bg: self.bg,
             bold: self.bold,
@@ -419,6 +421,7 @@ impl TerminalGrid {
                     self.scrollback.clear();
                     self.selection = None;
                     self.set_viewport_top(0);
+                    self.prune_hyperlinks();
                 } else if self.viewport_top() >= self.visible_history_len() {
                     // Clearing the live screen should reveal its next prompt even
                     // when scroll-past-end had left the viewport below it.
@@ -623,10 +626,12 @@ impl TerminalGrid {
             scroll_top: self.scroll_top,
             scroll_bottom: self.scroll_bottom,
             auto_wrap: self.auto_wrap,
+            active_hyperlink: self.active_hyperlink,
         });
         self.cursor = Cursor::default();
         self.saved_cursor = SavedCursor::default();
         self.last_written_cell = None;
+        self.active_hyperlink = None;
         self.auto_wrap = true;
         self.scroll_top = 0;
         self.scroll_bottom = self.rows - 1;
@@ -659,6 +664,7 @@ impl TerminalGrid {
             self.cursor.pending_wrap = self.cursor.pending_wrap && self.cursor.col + 1 == self.cols;
             self.saved_cursor = backup.saved_cursor;
             self.auto_wrap = backup.auto_wrap;
+            self.active_hyperlink = backup.active_hyperlink;
             if backup.scroll_top < backup.scroll_bottom && backup.scroll_bottom < self.rows {
                 self.scroll_top = backup.scroll_top;
                 self.scroll_bottom = backup.scroll_bottom;

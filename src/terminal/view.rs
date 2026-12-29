@@ -202,7 +202,7 @@ impl TerminalGrid {
         self.abs_row_with_wrap(abs_line).0
     }
 
-    fn abs_row_with_wrap(&self, abs_line: usize) -> (&[Cell], bool) {
+    pub(super) fn abs_row_with_wrap(&self, abs_line: usize) -> (&[Cell], bool) {
         let sb_len = if self.alt_screen.is_some() {
             0
         } else {
