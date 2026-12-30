@@ -56,7 +56,7 @@ jobs:
           cache: false
 
       - name: Validate workflow configuration
-        run: mise exec -- evin check
+        run: mise exec -- evin check --workspace
 
       - name: Validate desktop entry
         run: desktop-file-validate data/io.github.waysole.Waysole.desktop
