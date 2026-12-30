@@ -351,6 +351,14 @@ impl TerminalGrid {
         }
     }
 
+    pub(super) fn set_application_cursor_keys(&mut self, enabled: bool) {
+        self.application_cursor_keys = enabled;
+    }
+
+    pub(super) fn set_bracketed_paste(&mut self, enabled: bool) {
+        self.bracketed_paste = enabled;
+    }
+
     pub(super) fn save_cursor(&mut self) {
         self.saved_cursor = SavedCursor {
             col: self.cursor.col,
@@ -626,6 +634,8 @@ impl TerminalGrid {
             scroll_top: self.scroll_top,
             scroll_bottom: self.scroll_bottom,
             auto_wrap: self.auto_wrap,
+            application_cursor_keys: self.application_cursor_keys,
+            bracketed_paste: self.bracketed_paste,
             active_hyperlink: self.active_hyperlink,
         });
         self.cursor = Cursor::default();
@@ -633,6 +643,8 @@ impl TerminalGrid {
         self.last_written_cell = None;
         self.active_hyperlink = None;
         self.auto_wrap = true;
+        self.application_cursor_keys = false;
+        self.bracketed_paste = false;
         self.scroll_top = 0;
         self.scroll_bottom = self.rows - 1;
         self.viewport_top = 0;
@@ -664,6 +676,8 @@ impl TerminalGrid {
             self.cursor.pending_wrap = self.cursor.pending_wrap && self.cursor.col + 1 == self.cols;
             self.saved_cursor = backup.saved_cursor;
             self.auto_wrap = backup.auto_wrap;
+            self.application_cursor_keys = backup.application_cursor_keys;
+            self.bracketed_paste = backup.bracketed_paste;
             self.active_hyperlink = backup.active_hyperlink;
             if backup.scroll_top < backup.scroll_bottom && backup.scroll_bottom < self.rows {
                 self.scroll_top = backup.scroll_top;

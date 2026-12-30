@@ -168,8 +168,10 @@ impl VtParser {
                 b'h' => {
                     for &p in &params {
                         match p {
+                            1 => grid.set_application_cursor_keys(true),
                             7 => grid.set_auto_wrap(true),
                             25 => grid.set_cursor_visible(true),
+                            2004 => grid.set_bracketed_paste(true),
                             1049 | 1047 | 47 => grid.enter_alt_screen(),
                             _ => {}
                         }
@@ -178,8 +180,10 @@ impl VtParser {
                 b'l' => {
                     for &p in &params {
                         match p {
+                            1 => grid.set_application_cursor_keys(false),
                             7 => grid.set_auto_wrap(false),
                             25 => grid.set_cursor_visible(false),
+                            2004 => grid.set_bracketed_paste(false),
                             1049 | 1047 | 47 => grid.leave_alt_screen(),
                             _ => {}
                         }

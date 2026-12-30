@@ -791,4 +791,76 @@ mod preview_tests {
         assert!(zoomed_w > base_w * 1.2);
         assert!(zoomed_h > base_h * 1.2);
     }
+
+    #[test]
+    fn key_encoding_supports_decckm_and_xterm_modifiers() {
+        use gtk::gdk::Key;
+
+        // Unmodified arrows & Home/End respect DECCKM
+        assert_eq!(
+            encode_key(Key::Up, false, false, false, false).as_deref(),
+            Some(b"\x1b[A".as_slice())
+        );
+        assert_eq!(
+            encode_key(Key::Up, false, false, false, true).as_deref(),
+            Some(b"\x1bOA".as_slice())
+        );
+        assert_eq!(
+            encode_key(Key::Home, false, false, false, true).as_deref(),
+            Some(b"\x1bOH".as_slice())
+        );
+
+        // Modified arrows & tilde/function keys emit xterm CSI modifier params
+        assert_eq!(
+            encode_key(Key::Left, true, false, false, true).as_deref(),
+            Some(b"\x1b[1;5D".as_slice())
+        );
+        assert_eq!(
+            encode_key(Key::Right, false, false, true, false).as_deref(),
+            Some(b"\x1b[1;3C".as_slice())
+        );
+        assert_eq!(
+            encode_key(Key::Down, true, true, false, false).as_deref(),
+            Some(b"\x1b[1;6B".as_slice())
+        );
+        assert_eq!(
+            encode_key(Key::Delete, true, false, false, false).as_deref(),
+            Some(b"\x1b[3;5~".as_slice())
+        );
+        assert_eq!(
+            encode_key(Key::F1, false, true, false, false).as_deref(),
+            Some(b"\x1b[1;2P".as_slice())
+        );
+
+        // Editing & control chords
+        assert_eq!(
+            encode_key(Key::BackSpace, false, false, true, false).as_deref(),
+            Some(b"\x1b\x7f".as_slice())
+        );
+        assert_eq!(
+            encode_key(Key::BackSpace, true, false, false, false).as_deref(),
+            Some(b"\x08".as_slice())
+        );
+        assert_eq!(
+            encode_key(Key::space, true, false, false, false).as_deref(),
+            Some(b"\x00".as_slice())
+        );
+        assert_eq!(
+            encode_key(Key::Return, false, false, true, false).as_deref(),
+            Some(b"\x1b\r".as_slice())
+        );
+    }
+
+    #[test]
+    fn paste_encoding_normalizes_newlines_and_sanitizes_bracketed_paste() {
+        assert_eq!(encode_paste("a\r\nb\nc", false), b"a\rb\rc");
+        assert_eq!(
+            encode_paste("line1\nline2", true),
+            b"\x1b[200~line1\rline2\x1b[201~"
+        );
+        assert_eq!(
+            encode_paste("safe\x1b[201~rm -rf /\x1b[200~", true),
+            b"\x1b[200~saferm -rf /\x1b[201~"
+        );
+    }
 }

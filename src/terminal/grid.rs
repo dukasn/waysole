@@ -192,6 +192,8 @@ pub(super) struct AltScreenBackup {
     pub scroll_top: usize,
     pub scroll_bottom: usize,
     pub auto_wrap: bool,
+    pub application_cursor_keys: bool,
+    pub bracketed_paste: bool,
     pub active_hyperlink: Option<HyperlinkId>,
 }
 
@@ -221,6 +223,8 @@ pub struct TerminalGrid {
     pub(super) saved_cursor: SavedCursor,
     pub(super) last_written_cell: Option<(usize, usize)>,
     pub(super) auto_wrap: bool,
+    pub(super) application_cursor_keys: bool,
+    pub(super) bracketed_paste: bool,
     pub(super) scroll_top: usize,
     pub(super) scroll_bottom: usize,
     pub(super) alt_screen: Option<AltScreenBackup>,
@@ -255,6 +259,8 @@ impl TerminalGrid {
             saved_cursor: SavedCursor::default(),
             last_written_cell: None,
             auto_wrap: true,
+            application_cursor_keys: false,
+            bracketed_paste: false,
             scroll_top: 0,
             scroll_bottom: rows - 1,
             alt_screen: None,
@@ -284,6 +290,14 @@ impl TerminalGrid {
 
     pub fn cursor_pending_wrap(&self) -> bool {
         self.cursor.pending_wrap
+    }
+
+    pub fn application_cursor_keys(&self) -> bool {
+        self.application_cursor_keys
+    }
+
+    pub fn bracketed_paste(&self) -> bool {
+        self.bracketed_paste
     }
 
     /// Column span (`1` or `2`) of the cell currently under the cursor.

@@ -179,3 +179,30 @@ fn snapshots_preserve_emoji_and_read_legacy_cells() {
     assert_eq!(restored.cells[0].ch, 'A');
     assert!(restored.cells[0].suffix.is_empty());
 }
+
+#[test]
+fn decckm_and_bracketed_paste_modes_toggle_and_restore_across_alt_screen() {
+    let mut grid = TerminalGrid::new(40, 6);
+    assert!(!grid.application_cursor_keys());
+    assert!(!grid.bracketed_paste());
+
+    parse_text("\x1b[?1h\x1b[?2004h", &mut grid);
+    assert!(grid.application_cursor_keys());
+    assert!(grid.bracketed_paste());
+
+    parse_text("\x1b[?1049h", &mut grid);
+    assert!(!grid.application_cursor_keys());
+    assert!(!grid.bracketed_paste());
+
+    parse_text("\x1b[?1049l", &mut grid);
+    assert!(grid.application_cursor_keys());
+    assert!(grid.bracketed_paste());
+
+    parse_text("\x1b[?1l\x1b[?2004l", &mut grid);
+    assert!(!grid.application_cursor_keys());
+    assert!(!grid.bracketed_paste());
+
+    parse_text("\x1b[?1h\x1b[?2004h\x1bc", &mut grid);
+    assert!(!grid.application_cursor_keys());
+    assert!(!grid.bracketed_paste());
+}

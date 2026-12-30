@@ -639,43 +639,117 @@ impl PreviewCache {
     }
 }
 
-fn encode_key(keyval: gtk::gdk::Key, ctrl: bool, shift: bool, alt: bool) -> Option<Vec<u8>> {
+fn xterm_modifier_param(shift: bool, alt: bool, ctrl: bool) -> u8 {
+    1 + u8::from(shift) + (u8::from(alt) << 1) + (u8::from(ctrl) << 2)
+}
+
+fn encode_key(
+    keyval: gtk::gdk::Key,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    app_cursor_keys: bool,
+) -> Option<Vec<u8>> {
     use gtk::gdk::Key;
-    let seq: Option<&[u8]> = match keyval {
-        Key::Return | Key::KP_Enter => Some(b"\r"),
-        Key::BackSpace => Some(b"\x7f"),
-        Key::Tab => Some(b"\t"),
-        Key::ISO_Left_Tab => Some(b"\x1b[Z"),
-        Key::Escape => Some(b"\x1b"),
-        Key::Up => Some(b"\x1b[A"),
-        Key::Down => Some(b"\x1b[B"),
-        Key::Right => Some(b"\x1b[C"),
-        Key::Left => Some(b"\x1b[D"),
-        Key::Home => Some(b"\x1b[H"),
-        Key::End => Some(b"\x1b[F"),
-        Key::Page_Up => Some(b"\x1b[5~"),
-        Key::Page_Down => Some(b"\x1b[6~"),
-        Key::Insert => Some(b"\x1b[2~"),
-        Key::Delete => Some(b"\x1b[3~"),
-        Key::F1 => Some(b"\x1bOP"),
-        Key::F2 => Some(b"\x1bOQ"),
-        Key::F3 => Some(b"\x1bOR"),
-        Key::F4 => Some(b"\x1bOS"),
-        Key::F5 => Some(b"\x1b[15~"),
-        Key::F6 => Some(b"\x1b[17~"),
-        Key::F7 => Some(b"\x1b[18~"),
-        Key::F8 => Some(b"\x1b[19~"),
-        Key::F9 => Some(b"\x1b[20~"),
-        Key::F10 => Some(b"\x1b[21~"),
-        Key::F11 => Some(b"\x1b[23~"),
-        Key::F12 => Some(b"\x1b[24~"),
-        _ => None,
-    };
-    if let Some(bytes) = seq {
-        return Some(bytes.to_vec());
+    let modifier = xterm_modifier_param(shift, alt, ctrl);
+
+    match keyval {
+        Key::Return | Key::KP_Enter => {
+            return Some(if alt {
+                b"\x1b\r".to_vec()
+            } else {
+                b"\r".to_vec()
+            });
+        }
+        Key::BackSpace => {
+            return Some(match (ctrl, alt) {
+                (true, true) => b"\x1b\x08".to_vec(),
+                (true, false) => b"\x08".to_vec(),
+                (false, true) => b"\x1b\x7f".to_vec(),
+                (false, false) => b"\x7f".to_vec(),
+            });
+        }
+        Key::Tab => {
+            return Some(if shift {
+                b"\x1b[Z".to_vec()
+            } else if alt {
+                b"\x1b\t".to_vec()
+            } else {
+                b"\t".to_vec()
+            });
+        }
+        Key::ISO_Left_Tab => return Some(b"\x1b[Z".to_vec()),
+        Key::Escape => {
+            return Some(if alt {
+                b"\x1b\x1b".to_vec()
+            } else {
+                b"\x1b".to_vec()
+            });
+        }
+        Key::Up | Key::Down | Key::Right | Key::Left | Key::Home | Key::End => {
+            let final_byte = match keyval {
+                Key::Up => 'A',
+                Key::Down => 'B',
+                Key::Right => 'C',
+                Key::Left => 'D',
+                Key::Home => 'H',
+                Key::End => 'F',
+                _ => unreachable!(),
+            };
+            if modifier > 1 {
+                return Some(format!("\x1b[1;{modifier}{final_byte}").into_bytes());
+            }
+            let prefix = if app_cursor_keys { "\x1bO" } else { "\x1b[" };
+            return Some(format!("{prefix}{final_byte}").into_bytes());
+        }
+        Key::F1 | Key::F2 | Key::F3 | Key::F4 => {
+            let final_byte = match keyval {
+                Key::F1 => 'P',
+                Key::F2 => 'Q',
+                Key::F3 => 'R',
+                Key::F4 => 'S',
+                _ => unreachable!(),
+            };
+            if modifier > 1 {
+                return Some(format!("\x1b[1;{modifier}{final_byte}").into_bytes());
+            }
+            return Some(format!("\x1bO{final_byte}").into_bytes());
+        }
+        Key::Insert
+        | Key::Delete
+        | Key::Page_Up
+        | Key::Page_Down
+        | Key::F5
+        | Key::F6
+        | Key::F7
+        | Key::F8
+        | Key::F9
+        | Key::F10
+        | Key::F11
+        | Key::F12 => {
+            let code = match keyval {
+                Key::Insert => 2,
+                Key::Delete => 3,
+                Key::Page_Up => 5,
+                Key::Page_Down => 6,
+                Key::F5 => 15,
+                Key::F6 => 17,
+                Key::F7 => 18,
+                Key::F8 => 19,
+                Key::F9 => 20,
+                Key::F10 => 21,
+                Key::F11 => 23,
+                Key::F12 => 24,
+                _ => unreachable!(),
+            };
+            if modifier > 1 {
+                return Some(format!("\x1b[{code};{modifier}~").into_bytes());
+            }
+            return Some(format!("\x1b[{code}~").into_bytes());
+        }
+        _ => {}
     }
 
-    let _ = shift;
     if let Some(ch) = keyval.to_unicode() {
         let mut out = Vec::with_capacity(4);
         if alt {
@@ -683,8 +757,19 @@ fn encode_key(keyval: gtk::gdk::Key, ctrl: bool, shift: bool, alt: bool) -> Opti
         }
         if ctrl {
             let lower = ch.to_ascii_lowercase();
-            if lower.is_ascii_lowercase() {
-                out.push((lower as u8) - b'a' + 1);
+            let ctrl_byte = match lower {
+                'a'..='z' => Some((lower as u8) - b'a' + 1),
+                ' ' | '@' | '2' => Some(0x00),
+                '[' | '3' => Some(0x1b),
+                '\\' | '4' => Some(0x1c),
+                ']' | '5' => Some(0x1d),
+                '^' | '6' => Some(0x1e),
+                '_' | '7' | '/' => Some(0x1f),
+                '8' => Some(0x7f),
+                _ => None,
+            };
+            if let Some(byte) = ctrl_byte {
+                out.push(byte);
                 return Some(out);
             }
         }
@@ -693,6 +778,19 @@ fn encode_key(keyval: gtk::gdk::Key, ctrl: bool, shift: bool, alt: bool) -> Opti
         return Some(out);
     }
     None
+}
+
+fn encode_paste(text: &str, bracketed: bool) -> Vec<u8> {
+    let normalized = text.replace("\r\n", "\r").replace('\n', "\r");
+    if !bracketed {
+        return normalized.into_bytes();
+    }
+    let sanitized = normalized.replace("\x1b[200~", "").replace("\x1b[201~", "");
+    let mut out = Vec::with_capacity(sanitized.len() + 12);
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend_from_slice(sanitized.as_bytes());
+    out.extend_from_slice(b"\x1b[201~");
+    out
 }
 
 fn sync_scrollbars(

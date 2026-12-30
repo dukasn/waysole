@@ -449,11 +449,12 @@ impl TerminalSessionPane {
 
                 if ctrl && shift && (keyval == gtk::gdk::Key::V || keyval == gtk::gdk::Key::v) {
                     if let Some(pty) = pty.borrow().as_ref().cloned() {
+                        let grid = grid.clone();
                         area_ref.clipboard().read_text_async(
                             None::<&gtk::gio::Cancellable>,
                             move |res| {
                                 if let Ok(Some(text)) = res {
-                                    pty.write_bytes(text.as_bytes());
+                                    paste_clipboard_text(&grid, &pty, &text);
                                 }
                             },
                         );
@@ -469,7 +470,11 @@ impl TerminalSessionPane {
                     return gtk::glib::Propagation::Stop;
                 }
 
-                if let Some(bytes) = encode_key(keyval, ctrl, shift, alt) {
+                let app_cursor_keys = grid
+                    .lock()
+                    .map(|locked| locked.application_cursor_keys())
+                    .unwrap_or(false);
+                if let Some(bytes) = encode_key(keyval, ctrl, shift, alt, app_cursor_keys) {
                     if let Some(pty) = pty.borrow().as_ref() {
                         pty.write_bytes(&bytes);
                     }
@@ -771,13 +776,15 @@ pub(super) fn make_terminal_context_menu(
     edit.append(Some("Copy"), Some("context.copy"));
     append_context_action(&edit, &actions, "paste", "Paste", {
         let anchor = terminal.downgrade();
+        let grid = grid.clone();
         let pty = pty.clone();
         move || {
             if let (Some(anchor), Some(pty)) = (anchor.upgrade(), pty.borrow().as_ref().cloned()) {
+                let grid = grid.clone();
                 anchor
                     .clipboard()
                     .read_text_async(None::<&gio::Cancellable>, move |result| match result {
-                        Ok(Some(text)) => pty.write_bytes(text.as_bytes()),
+                        Ok(Some(text)) => paste_clipboard_text(&grid, &pty, &text),
                         Ok(None) => {}
                         Err(error) => eprintln!("failed to read clipboard: {error}"),
                     });
@@ -808,4 +815,13 @@ pub(super) fn make_terminal_context_menu(
         }
     });
     popover
+}
+
+fn paste_clipboard_text(grid: &Arc<Mutex<TerminalGrid>>, pty: &Arc<PtyHandle>, text: &str) {
+    let bracketed = grid
+        .lock()
+        .map(|locked| locked.bracketed_paste())
+        .unwrap_or(false);
+    let bytes = encode_paste(text, bracketed);
+    pty.write_bytes(&bytes);
 }
