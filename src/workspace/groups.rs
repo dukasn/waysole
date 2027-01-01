@@ -192,6 +192,7 @@ impl WorkspaceController {
                 icon,
                 default_bg,
                 active_session_id: None,
+                last_cwd: None,
                 session_ids: Vec::new(),
                 tab_ids: Vec::new(),
                 expanded_page,

@@ -3,8 +3,8 @@ use crate::context_menu::{append_context_action, attach_context_menu, make_conte
 use crate::palette::{PALETTES, find_palette};
 use crate::persistence::{
     SavedGroup, SavedSession, SavedTab, SavedWorkspaceState, SessionId, SplitNode,
-    SplitOrientation, TabId, array_to_rgb, load_scrollback_zst, remove_scrollback_zst,
-    rgb_to_array, save_scrollback_zst,
+    SplitOrientation, TabId, WorkingDirectoryMode, array_to_rgb, load_scrollback_zst,
+    remove_scrollback_zst, rgb_to_array, save_scrollback_zst,
 };
 use crate::session::{SessionEvent, TerminalSessionPane, TerminalTheme};
 use crate::ui_tokens::*;
@@ -89,6 +89,7 @@ pub struct WorkspaceGroup {
     pub icon: String,
     pub default_bg: Rgb,
     pub active_session_id: Option<usize>,
+    pub last_cwd: Option<String>,
     pub session_ids: Vec<usize>,
     pub tab_ids: Vec<TabId>,
     pub expanded_page: gtk::Box,
@@ -119,6 +120,7 @@ pub struct WorkspaceUi {
     pub sidebar_contrast: Cell<bool>,
     pub active_palette: Rc<RefCell<String>>,
     pub terminal_theme: Rc<RefCell<TerminalTheme>>,
+    pub cwd_memory_mode: Rc<Cell<WorkingDirectoryMode>>,
     pub default_cwd: Rc<RefCell<String>>,
     pub restore_on_startup: bool,
     pub restore_scrollback: Rc<Cell<bool>>,
@@ -216,6 +218,15 @@ impl WorkspaceController {
                     saved_group.icon.clone(),
                     array_to_rgb(saved_group.default_bg),
                 );
+                if let Some(group) = self
+                    .state
+                    .borrow_mut()
+                    .groups
+                    .iter_mut()
+                    .find(|g| g.id == gid)
+                {
+                    group.last_cwd = saved_group.last_cwd.clone();
+                }
                 let mut group_session_ids = Vec::new();
                 for tab in &saved_group.tabs {
                     tab.layout.leaves(&mut group_session_ids);
@@ -305,6 +316,7 @@ impl WorkspaceController {
                         icon: group.icon.clone(),
                         default_bg: rgb_to_array(group.default_bg),
                         active_session_id,
+                        last_cwd: group.last_cwd.clone(),
                         tabs,
                     }
                 })

@@ -1,10 +1,13 @@
 use super::super::dialogs::make_copyable_path_row;
 use super::*;
+use crate::persistence::WorkingDirectoryMode;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_workspace_page(
     window: &adw::ApplicationWindow,
     dialog: &adw::PreferencesDialog,
     config_store: &ConfigStore,
+    cwd_memory_mode: &Rc<Cell<WorkingDirectoryMode>>,
     default_cwd: &Rc<RefCell<String>>,
     restore_scrollback: &Rc<Cell<bool>>,
     terminal_theme: &Rc<RefCell<TerminalTheme>>,
@@ -22,6 +25,7 @@ pub(super) fn build_workspace_page(
     let cwd_row = adw::EntryRow::builder()
         .title("Default Working Directory")
         .text(default_cwd.borrow().as_str())
+        .sensitive(cwd_memory_mode.get() != WorkingDirectoryMode::Root)
         .build();
     {
         let default_cwd = default_cwd.clone();
@@ -30,6 +34,45 @@ pub(super) fn build_workspace_page(
             let text = row.text().to_string();
             *default_cwd.borrow_mut() = text.clone();
             config_store.update(|cfg| cfg.default_cwd = text);
+        });
+    }
+
+    let cwd_mode_labels = gtk::StringList::new(&["Session & Splits", "Workspace", "Home (~/)"]);
+    let cwd_mode_subtitle = |mode: WorkingDirectoryMode| match mode {
+        WorkingDirectoryMode::Session => {
+            "Remember directory per session and inherit when splitting"
+        }
+        WorkingDirectoryMode::Workspace => {
+            "Open new sessions in the workspace's last used directory"
+        }
+        WorkingDirectoryMode::Root => "Always start new sessions in your home directory",
+    };
+    let cwd_mode_index = |mode: WorkingDirectoryMode| match mode {
+        WorkingDirectoryMode::Session => 0,
+        WorkingDirectoryMode::Workspace => 1,
+        WorkingDirectoryMode::Root => 2,
+    };
+    let initial_mode = cwd_memory_mode.get();
+    let cwd_mode_row = adw::ComboRow::builder()
+        .title("Working Directory Memory")
+        .subtitle(cwd_mode_subtitle(initial_mode))
+        .model(&cwd_mode_labels)
+        .selected(cwd_mode_index(initial_mode))
+        .build();
+    {
+        let cwd_memory_mode = cwd_memory_mode.clone();
+        let config_store = config_store.clone();
+        let cwd_row = cwd_row.clone();
+        cwd_mode_row.connect_selected_notify(move |row| {
+            let mode = match row.selected() {
+                1 => WorkingDirectoryMode::Workspace,
+                2 => WorkingDirectoryMode::Root,
+                _ => WorkingDirectoryMode::Session,
+            };
+            cwd_memory_mode.set(mode);
+            row.set_subtitle(cwd_mode_subtitle(mode));
+            cwd_row.set_sensitive(mode != WorkingDirectoryMode::Root);
+            config_store.update(|cfg| cfg.cwd_memory_mode = mode);
         });
     }
 
@@ -94,6 +137,7 @@ pub(super) fn build_workspace_page(
         });
     }
 
+    defaults_group.add(&cwd_mode_row);
     defaults_group.add(&cwd_row);
     defaults_group.add(&scrollback_row);
     defaults_group.add(&scroll_past_end_row);

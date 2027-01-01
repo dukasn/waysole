@@ -162,6 +162,7 @@ fn build_window(app: &adw::Application) {
     let smooth_sidebar = Rc::new(Cell::new(initial_config.smooth_sidebar));
     let active_palette = Rc::new(RefCell::new(initial_config.palette.clone()));
     let default_cwd = Rc::new(RefCell::new(initial_config.default_cwd.clone()));
+    let cwd_memory_mode = Rc::new(Cell::new(initial_config.cwd_memory_mode));
     let restore_scrollback = Rc::new(Cell::new(initial_config.restore_scrollback));
     let zoom_percent = Rc::new(Cell::new(initial_config.zoom_percent.clamp(50, 200)));
     if !initial_config.sidebar_expanded && compact_supported.get() {
@@ -497,6 +498,7 @@ fn build_window(app: &adw::Application) {
         sidebar_contrast: Cell::new(initial_config.sidebar_contrast),
         active_palette: active_palette.clone(),
         terminal_theme: terminal_theme.clone(),
+        cwd_memory_mode: cwd_memory_mode.clone(),
         default_cwd: default_cwd.clone(),
         restore_on_startup: initial_config.restore_on_startup,
         restore_scrollback: restore_scrollback.clone(),
@@ -566,6 +568,7 @@ fn build_window(app: &adw::Application) {
         &content_title,
         &active_palette,
         &terminal_theme,
+        &cwd_memory_mode,
         &default_cwd,
         &restore_scrollback,
         &window_stack,
@@ -632,6 +635,7 @@ fn register_window_actions(
     content_title: &adw::WindowTitle,
     active_palette: &Rc<RefCell<String>>,
     terminal_theme: &Rc<RefCell<TerminalTheme>>,
+    cwd_memory_mode: &Rc<Cell<crate::persistence::WorkingDirectoryMode>>,
     default_cwd: &Rc<RefCell<String>>,
     restore_scrollback: &Rc<Cell<bool>>,
     window_stack: &gtk::Stack,
@@ -851,6 +855,7 @@ fn register_window_actions(
         let content_title = content_title.clone();
         let active_palette = active_palette.clone();
         let terminal_theme = terminal_theme.clone();
+        let cwd_memory_mode = cwd_memory_mode.clone();
         let default_cwd = default_cwd.clone();
         let restore_scrollback = restore_scrollback.clone();
         let zoom_percent = zoom_percent.clone();
@@ -876,6 +881,7 @@ fn register_window_actions(
                 &content_title,
                 &active_palette,
                 &terminal_theme,
+                &cwd_memory_mode,
                 &default_cwd,
                 &restore_scrollback,
                 &zoom_percent,

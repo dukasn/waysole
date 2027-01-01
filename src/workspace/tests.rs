@@ -64,6 +64,7 @@ mod context_menu_tests {
                 max_scrollback: 1000,
                 scroll_past_end: false,
             })),
+            cwd_memory_mode: Rc::new(Cell::new(WorkingDirectoryMode::Session)),
             default_cwd: Rc::new(RefCell::new("/tmp".to_string())),
             restore_on_startup: false,
             restore_scrollback: Rc::new(Cell::new(false)),

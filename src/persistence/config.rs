@@ -3,6 +3,18 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkingDirectoryMode {
+    /// Remember CWD per session and inherit when splitting; standalone sessions use `default_cwd`.
+    #[default]
+    Session,
+    /// Remember the last active CWD per workspace for all new and split sessions.
+    Workspace,
+    /// Always start new and split sessions in `~/`.
+    Root,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct AppConfig {
@@ -24,6 +36,7 @@ pub struct AppConfig {
     pub sidebar_expanded: bool,
     pub overlay_titlebar: bool,
     pub wrap_on_resize: bool,
+    pub cwd_memory_mode: WorkingDirectoryMode,
     pub default_cwd: String,
     pub restore_on_startup: bool,
     pub restore_scrollback: bool,
@@ -54,6 +67,7 @@ impl Default for AppConfig {
             sidebar_expanded: true,
             overlay_titlebar: false,
             wrap_on_resize: true,
+            cwd_memory_mode: WorkingDirectoryMode::Session,
             default_cwd: "~/Projects/waysole".to_string(),
             restore_on_startup: true,
             restore_scrollback: true,

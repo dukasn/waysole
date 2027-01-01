@@ -25,6 +25,8 @@ pub struct SavedGroup {
     pub default_bg: [u8; 3],
     pub active_session_id: Option<SessionId>,
     #[serde(default)]
+    pub last_cwd: Option<String>,
+    #[serde(default)]
     pub tabs: Vec<SavedTab>,
 }
 
@@ -225,6 +227,7 @@ impl From<LegacyWorkspaceState> for SavedWorkspaceState {
                     icon: group.icon,
                     default_bg: group.default_bg,
                     active_session_id: group.active_session_index.and_then(|i| ids.get(i).copied()),
+                    last_cwd: None,
                     tabs,
                 }
             })
@@ -387,6 +390,7 @@ mod tests {
                 icon: "folder-symbolic".into(),
                 default_bg: [1, 2, 3],
                 active_session_id: Some(b),
+                last_cwd: None,
                 tabs: vec![SavedTab {
                     id: Uuid::new_v4(),
                     name: Some("Broken".into()),

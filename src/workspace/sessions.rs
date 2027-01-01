@@ -27,31 +27,49 @@ impl WorkspaceController {
     }
 
     pub(super) fn create_session(&self, group_id: usize, announce: bool) -> usize {
-        let title = {
+        self.create_session_with_source(group_id, None, announce)
+    }
+
+    pub(super) fn create_session_with_source(
+        &self,
+        group_id: usize,
+        source_session_id: Option<usize>,
+        announce: bool,
+    ) -> usize {
+        let (title, group_last_cwd, source_cwd) = {
             let state = self.state.borrow();
             let id = state.next_session_id;
-            if id == 1 {
+            let title = if id == 1 {
                 "Local Session".to_string()
             } else {
                 format!("Session {id}")
-            }
+            };
+            let group_last_cwd = state
+                .groups
+                .iter()
+                .find(|g| g.id == group_id)
+                .and_then(|g| g.last_cwd.clone());
+            let source_cwd = source_session_id
+                .and_then(|sid| state.sessions.get(&sid))
+                .map(|s| s.cwd.clone());
+            (title, group_last_cwd, source_cwd)
         };
-        let default_cwd = {
-            let raw = self.ui.default_cwd.borrow();
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                "~/Projects/waysole".to_string()
-            } else {
-                trimmed.to_string()
-            }
-        };
+        let mode = self.ui.cwd_memory_mode.get();
+        let default_cwd = self.ui.default_cwd.borrow();
+        let cwd = resolve_new_session_cwd(
+            mode,
+            group_last_cwd.as_deref(),
+            source_cwd.as_deref(),
+            default_cwd.as_str(),
+        );
+        drop(default_cwd);
         let sid = self.create_session_raw(
             group_id,
             None,
             String::new(),
             title,
             "utilities-terminal-symbolic".to_string(),
-            default_cwd,
+            cwd,
             None,
             None,
             false,
@@ -823,18 +841,21 @@ impl WorkspaceController {
                     return;
                 }
                 session.cwd = path.clone();
-                changed_tab = Some((session.tab_id, session.group_id));
+                let session_group_id = session.group_id;
+                changed_tab = Some((session.tab_id, session_group_id));
                 preview_cwd = Some((session.pane.clone(), path.clone()));
                 let tip = format!("{} — {path}", session.title);
                 session.expanded_row.set_tooltip_text(Some(&tip));
                 session.compact_button.set_tooltip_text(Some(&tip));
                 set_pinned_session_description(&session.pinned_tile, &session.title, &path);
+                if let Some(group) = state.groups.iter_mut().find(|g| g.id == session_group_id) {
+                    group.last_cwd = Some(path.clone());
+                }
                 if Some(session_id) == active_session_id {
-                    let group_id = session.group_id;
                     let group_name = state
                         .groups
                         .iter()
-                        .find(|group| group.id == group_id)
+                        .find(|group| group.id == session_group_id)
                         .map(|group| group.name.as_str())
                         .unwrap_or("Workspace");
                     active_update = Some((
@@ -874,5 +895,117 @@ impl WorkspaceController {
             self.ui.toast_overlay.add_toast(adw::Toast::new(&msg));
         }
         self.mark_dirty();
+    }
+}
+
+pub(super) fn resolve_new_session_cwd(
+    mode: WorkingDirectoryMode,
+    group_last_cwd: Option<&str>,
+    source_session_cwd: Option<&str>,
+    default_cwd: &str,
+) -> String {
+    let non_empty = |s: Option<&str>| {
+        s.map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    };
+    let fallback_default = || non_empty(Some(default_cwd)).unwrap_or_else(|| "~".to_string());
+
+    match mode {
+        WorkingDirectoryMode::Root => "~".to_string(),
+        WorkingDirectoryMode::Workspace => non_empty(group_last_cwd)
+            .or_else(|| non_empty(source_session_cwd))
+            .unwrap_or_else(fallback_default),
+        WorkingDirectoryMode::Session => {
+            non_empty(source_session_cwd).unwrap_or_else(fallback_default)
+        }
+    }
+}
+
+#[cfg(test)]
+mod cwd_tests {
+    use super::resolve_new_session_cwd;
+    use crate::persistence::{AppConfig, WorkingDirectoryMode};
+
+    #[test]
+    fn resolve_new_session_cwd_respects_all_three_modes() {
+        // Session mode: splits inherit source session CWD; standalone sessions use default_cwd.
+        assert_eq!(
+            resolve_new_session_cwd(
+                WorkingDirectoryMode::Session,
+                Some("/workspace/last"),
+                Some("/session/current"),
+                "/default/dir",
+            ),
+            "/session/current"
+        );
+        assert_eq!(
+            resolve_new_session_cwd(
+                WorkingDirectoryMode::Session,
+                Some("/workspace/last"),
+                None,
+                "/default/dir",
+            ),
+            "/default/dir"
+        );
+        assert_eq!(
+            resolve_new_session_cwd(WorkingDirectoryMode::Session, None, None, "   "),
+            "~"
+        );
+
+        // Workspace mode: every new or split session uses the workspace's last CWD.
+        assert_eq!(
+            resolve_new_session_cwd(
+                WorkingDirectoryMode::Workspace,
+                Some("/workspace/last"),
+                Some("/session/current"),
+                "/default/dir",
+            ),
+            "/workspace/last"
+        );
+        assert_eq!(
+            resolve_new_session_cwd(
+                WorkingDirectoryMode::Workspace,
+                None,
+                Some("/session/current"),
+                "/default/dir",
+            ),
+            "/session/current"
+        );
+        assert_eq!(
+            resolve_new_session_cwd(WorkingDirectoryMode::Workspace, None, None, "/default/dir"),
+            "/default/dir"
+        );
+
+        // Root mode: always starts at `~`.
+        assert_eq!(
+            resolve_new_session_cwd(
+                WorkingDirectoryMode::Root,
+                Some("/workspace/last"),
+                Some("/session/current"),
+                "/default/dir",
+            ),
+            "~"
+        );
+    }
+
+    #[test]
+    fn cwd_memory_mode_is_backward_compatible_in_app_config() {
+        let legacy: AppConfig = toml::from_str("default_cwd = '/tmp'\n").expect("legacy config");
+        assert_eq!(legacy.cwd_memory_mode, WorkingDirectoryMode::Session);
+
+        for mode in [
+            WorkingDirectoryMode::Session,
+            WorkingDirectoryMode::Workspace,
+            WorkingDirectoryMode::Root,
+        ] {
+            let cfg = AppConfig {
+                cwd_memory_mode: mode,
+                ..AppConfig::default()
+            };
+            let encoded = toml::to_string(&cfg).expect("encode config");
+            let decoded: AppConfig = toml::from_str(&encoded).expect("decode config");
+            assert_eq!(decoded.cwd_memory_mode, mode);
+        }
     }
 }

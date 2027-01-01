@@ -5,7 +5,7 @@ mod workspace;
 
 use std::path::PathBuf;
 
-pub use config::AppConfig;
+pub use config::{AppConfig, WorkingDirectoryMode};
 pub use scrollback::{load_scrollback_zst, remove_scrollback_zst, save_scrollback_zst};
 pub use workspace::{
     SavedGroup, SavedSession, SavedTab, SavedWorkspaceState, SessionId, SplitNode,

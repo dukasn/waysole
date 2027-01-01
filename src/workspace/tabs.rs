@@ -186,7 +186,7 @@ impl WorkspaceController {
             return;
         };
         let group_id = self.state.borrow().active_group_id;
-        let source = self.create_session(group_id, false);
+        let source = self.create_session_with_source(group_id, Some(target), false);
         if !self.tile_session(source, target, edge) {
             self.close_session(source);
         }
