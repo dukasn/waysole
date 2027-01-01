@@ -1,6 +1,26 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## [v0.1.1]
+
+### Bug Fixes
+
+- **terminal:** enforce cursor, width, and rendering invariants (5acabfd)
+
+### CI
+
+- use evin check --workspace to avoid release-lock deadlock (7afe7b6)
+
+### Features
+
+- **workspace:** add configurable working directory memory (ec3821e)
+- **terminal:** add modified keys, decckm, and bracketed paste (afc4b84)
+- **terminal:** add osc 8 and ctrl-click link support (eb01b1f)
+
+### Maintenance
+
+- **deps:** update yanked field-offset and serde crates (451f1cf)
+
 ## [v0.1.0]
 
 ### Bug Fixes

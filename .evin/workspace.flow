@@ -1,7 +1,7 @@
 #!evin/v1
 workspace:
   name: waysole
-  version: "0.1.0"
+  version: "0.1.1"
   policy: .evin/policy.json
   hook_runner:
     command: mise
